@@ -5,6 +5,7 @@ import math
 import operator
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import ClassVar
 from zoneinfo import ZoneInfo
 
@@ -137,6 +138,40 @@ def calculate(expression: str) -> float:
     return _CALCULATOR.evaluate(expression)
 
 
+class NoteStore:
+    """Notes saved as Markdown files in a folder."""
+
+    def __init__(self, directory: Path) -> None:
+        """Initialize the store.
+
+        Args:
+            directory: The folder of the notes. It is created with the first
+                note.
+        """
+        self._directory = directory
+
+    def write_note(self, title: str, content: str) -> str:
+        """Save a note as a Markdown file in the notes folder.
+
+        Use it when the user asks to save, write down or remember something in
+        a note. An existing note is never overwritten: choose another title if
+        needed.
+
+        Args:
+            title: Short title of the note, also used as its file name: 1 to 50
+                letters, digits, spaces, "_" or "-", without dots or slashes.
+                E.g. "Meeting Thursday".
+            content: Text of the note, in Markdown, at most 10000 characters.
+
+        Returns:
+            The path of the saved note.
+        """
+        self._directory.mkdir(parents=True, exist_ok=True)
+        path = self._directory / f"{title}.md"
+        path.write_text(content, encoding="utf-8")
+        return str(path)
+
+
 @tool(parse_docstring=True)
 def get_current_time(timezone: str) -> str:
     """Get the current date and time in a given timezone.
@@ -159,3 +194,16 @@ TOOLS: tuple[BaseTool, ...] = (
     calculate,
 )
 """The tools the agent gives the model, in the order the model sees them."""
+
+
+def build_tools(notes_dir: Path) -> tuple[BaseTool, ...]:
+    """Build the tools the agent gives the model.
+
+    Args:
+        notes_dir: The folder where write_note saves the notes.
+
+    Returns:
+        The tools, in the order the model sees them.
+    """
+    store = NoteStore(notes_dir)
+    return (get_current_time, calculate, tool(parse_docstring=True)(store.write_note))
