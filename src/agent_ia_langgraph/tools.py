@@ -165,10 +165,19 @@ class NoteStore:
 
         Returns:
             The path of the saved note.
+
+        Raises:
+            ValueError: If a note with this title already exists.
         """
         self._directory.mkdir(parents=True, exist_ok=True)
         path = self._directory / f"{title}.md"
-        path.write_text(content, encoding="utf-8")
+        try:
+            with path.open("x", encoding="utf-8") as file:
+                file.write(content)
+        except FileExistsError:
+            raise ValueError(
+                f"A note titled {title!r} already exists: choose another title"
+            ) from None
         return str(path)
 
 
