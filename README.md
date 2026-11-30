@@ -6,7 +6,7 @@ The goal is not only to use LangGraph, but to see, for each mechanism, what the 
 
 ## Status
 
-Step 2 is done: a terminal chat with Gemini that remembers the conversation and uses two tools, `get_current_time` and `calculate`, built as a graph that loops between the model and the tools. `write_note`, which needs the user's confirmation, comes at step 3.
+Step 3 is done: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call.
 
 ## Without a framework → LangGraph
 
@@ -30,8 +30,13 @@ One row per mechanism, completed at each step.
 | Several calls in one reply | A `for` loop: one call after the other | `ToolNode` runs them in parallel, in a single graph step |
 | The tool loop | A `for` loop over `max_iterations`, which stops when the reply has no function call | Two edges: `tools_condition` goes to `tools` if the reply asks for tools, to `END` otherwise, and `tools` always goes back to `call_model` |
 | A failing tool | `_run_tool` never raises: the error goes back to the model as `{"error": ...}` | `ToolNode(..., handle_tool_errors=True)`: the error goes back as a `ToolMessage` with `status="error"`. **By default, `ToolNode` only reports invalid arguments, and raises any other error**, which would end the turn |
-| Too many model calls | `max_iterations` counts the model calls, then a `RuntimeError` | `recursion_limit` counts graph steps, not model calls: each model call takes two steps (model, then tools), so `recursion_limit = 2 * max_iterations`. Past it, LangGraph raises `GraphRecursionError`, and `chat` cancels the turn. The default limit is high enough to let a looping model run for a long while |
+| Too many model calls | `max_iterations` counts the model calls, then a `RuntimeError` | `recursion_limit` counts graph steps, not model calls. Each model call takes three steps (model, review, tools) and the last one only the first, so n calls take 3n - 2 steps and `recursion_limit = 3 * max_iterations - 1`. Past it, LangGraph raises `GraphRecursionError`, and `chat` cancels the turn. Adding a node changed the formula: two tests caught it. The default limit is high enough to let a looping model run for a long while |
 | Thought signatures | The model's parts are kept exactly as they are, so that Gemini 3 finds its signatures on the next call | Nothing to do: `langchain-google-genai` keeps them in the `AIMessage` and sends them back |
+| Asking the user before a tool runs | A `confirm` callback, called by `_run_tool` in the middle of the loop: the loop waits for the answer | `interrupt` in a `review_tool_calls` node: the graph **stops**, saves its state, and `chat` returns an `ApprovalRequest`. `resume` goes on with `Command(resume=approved_ids)`. The pause outlives the call, so it could last hours with a persistent checkpointer |
+| A resumed node | Nothing is replayed: the loop just goes on | LangGraph runs the interrupted node **again from its start**. With the question inside the tool, an approved note was written twice: the review node only asks, and a test checks that each call runs at most once |
+| Which tools need approval | `requires_confirmation=True` on the tool | `TOOLS_TO_CONFIRM` next to the tools, passed to `Agent(confirm_tools=...)`. A test checks that `write_note` is in it: forgetting it in `main` once let a note be written without asking |
+| A declined call | `_run_tool` returns `{"error": "The user declined..."}` | The review writes the declined ids in the state, and a `ToolNode` wrapper (`wrap_tool_call`) returns a `ToolMessage` with `status="error"` instead of running the tool |
+| Cancelling a paused turn | Nothing to cancel: the loop never stops | `cancel()` removes the turn's messages, which also drops the pending question. It does nothing when no turn is paused, checked with `get_state(config).interrupts` |
 
 The framework does not replace the call to Gemini: it wraps it. `langgraph` builds on `langchain-core`, which provides the shared building blocks (messages, tools, chat models), while ready-made components such as `ToolNode` live in a separate package, `langgraph-prebuilt`.
 
@@ -44,29 +49,32 @@ graph.invoke({"messages": [HumanMessage("What time is it in Tokyo?")]}, config)
 START ──► call_model ──tools_condition──► END        (the reply asks for no tool)
              ▲              │
              │              ▼                        (the reply asks for tools)
+             │       review_tool_calls               (pauses if a call needs approval)
+             │              │
+             │              ▼
              └────────── tools
 ```
 
 1. `call_model` sends `[SystemMessage, *messages]` to the model, which replies with an `AIMessage` whose `tool_calls` ask for `get_current_time(timezone="Asia/Tokyo")`.
-2. `tools_condition` sees the `tool_calls` and goes to `tools`. `ToolNode` runs the tool and returns a `ToolMessage` with the result, linked to the call by its id.
+2. `tools_condition` sees the `tool_calls` and goes to `review_tool_calls`. No call needs approval, so it goes on to `tools`. `ToolNode` runs the tool and returns a `ToolMessage` with the result, linked to the call by its id.
 3. Back to `call_model`: the model now has the result, and replies with text. `tools_condition` goes to `END`.
 
 Each step is saved by the checkpointer, and `add_messages` appends each new message to the state.
 
 | Piece | Role |
 |---|---|
-| State | `MessagesState`: a dictionary with a `messages` list |
-| Nodes | `call_model`, a function that receives the state and returns an **update**, not the whole state, and `tools`, a ready-made `ToolNode` |
+| State | `MessagesState`, a dictionary with a `messages` list, plus `declined`: the ids of the calls the user declined at the last review. The input stays a plain `MessagesState` (`input_schema`) |
+| Nodes | `call_model`, a function that receives the state and returns an **update**, not the whole state, `review_tool_calls`, which asks for approval, and `tools`, a ready-made `ToolNode` |
 | Reducer | `add_messages`: merges the update into the state. It appends new messages and removes those named by a `RemoveMessage` |
-| Edges | `START → call_model`, a conditional edge `call_model → tools or END` (`tools_condition`), and `tools → call_model` |
+| Edges | `START → call_model`, a conditional edge `call_model → review_tool_calls or END` (`tools_condition`, with a path map), then `review_tool_calls → tools → call_model` |
 | Checkpointer | `InMemorySaver`: saves the state after each step, per `thread_id` |
 
 Without tools, the agent builds a simpler graph, `START → call_model → END`, and the model is not told about any tool.
 
 | File | Role |
 |---|---|
-| `agent.py` | `Agent`: builds the graph, and exposes `chat`, `history` and `reset` |
-| `tools.py` | The tools, and `TOOLS`, the tuple the chat gives the agent |
+| `agent.py` | `Agent`: builds the graph, and exposes `chat`, `resume`, `cancel`, `history` and `reset`. `ApprovalRequest`: the calls waiting for approval |
+| `tools.py` | The tools, `build_tools(notes_dir)`, which gives them to the agent, and `TOOLS_TO_CONFIRM` |
 | `cli.py` | `ChatCli`, the terminal chat loop, and `main`, which assembles the model, the tools, the agent and the chat |
 
 ### Tools
@@ -75,10 +83,29 @@ Without tools, the agent builds a simpler graph, `START → call_model → END`,
 |---|---|
 | `get_current_time(timezone)` | The current date and time in an IANA timezone, in ISO 8601 |
 | `calculate(expression)` | Evaluates an arithmetic expression: numbers, `+ - * / // % **` and parentheses |
+| `write_note(title, content)` | Saves a Markdown note in the `notes/` folder, after the user's approval |
 
 Each tool is a function with `@tool(parse_docstring=True)`. Its docstring is written **for the model**: it says what the tool does, when to use it, and what each parameter expects.
 
 `calculate` never runs `eval`. It parses the expression into a syntax tree with `ast`, and evaluates only numbers and arithmetic operators. It also refuses results of more than 1000 digits, checked **before** computing a power (`9 ** 9 ** 9` would take minutes), and results that are infinite or complex. Its errors go back to the model, which can fix the expression.
+
+`write_note` is a method of `NoteStore`, which holds the notes folder, so the tests give it a temporary folder. A title is checked against an allowlist (1 to 50 letters, digits, spaces, `_` or `-`): with no dot or slash, a note cannot leave its folder. The content is limited to 10,000 characters, and an existing note is never overwritten (the file is opened in `"x"` mode). Nothing is written, not even the folder, if a check fails.
+
+### Approving a tool call
+
+```
+You: Note that the meeting is on Thursday at 10
+[approval] The model wants to run write_note(title='Meeting Thursday', content='…')
+Allow it? [y/N]
+```
+
+1. The model asks for `write_note`. `review_tool_calls` collects the calls to the tools of `TOOLS_TO_CONFIRM` and calls `interrupt(calls)`: the graph stops and saves its state.
+2. `chat` finds `__interrupt__` in the result and returns an `ApprovalRequest` instead of a reply.
+3. The chat asks about each call (no is the default) and calls `resume` with the ids of the approved calls.
+4. LangGraph runs `review_tool_calls` again: this time `interrupt` returns the ids, and the node writes the declined ones to the state.
+5. `ToolNode` runs the approved calls. Its wrapper answers each declined call with a refusal, so the model gets a result for every call it asked for.
+
+The calls of one reply are reviewed together, with one question each. `Ctrl+C` or `Ctrl+D` at a question cancels the whole turn.
 
 ### Gemini 3 replies
 
@@ -86,9 +113,9 @@ With Gemini 3, `AIMessage.content` is a list of content blocks such as `{"type":
 
 ### A failed turn
 
-If a model call fails, the model calls too many tools in a row (`GraphRecursionError`), or the user presses `Ctrl+C` during a request, `chat` raises the error and leaves the conversation as it was before the turn:
+If a model call fails, the model calls too many tools in a row (`GraphRecursionError`), or the user presses `Ctrl+C` during a request, `chat` or `resume` raises the error and leaves the conversation as it was before the turn:
 
-- Before the turn, `chat` notes the ids of the messages already saved. After a failure, it removes every message whose id is not in that list: the user message, and any tool request and result saved before the failure. Removing only the last message would leave the others behind.
+- Before the turn, `chat` notes the ids of the messages already saved. After a failure, it removes every message whose id is not in that list: the user message, and any tool request and result saved before the failure. Removing only the last message would leave the others behind. A paused turn keeps these ids, so a failure after `resume` also removes the whole turn.
 - Only messages that were actually saved are removed: removing an unknown id raises an error, which would hide the original one.
 - `except BaseException` covers `KeyboardInterrupt`, which is not an `Exception`.
 
@@ -101,7 +128,7 @@ LangGraph keeps the input on purpose: it can retry the unfinished node with `gra
 | `/history` | Show the conversation, one line per message |
 | `/reset` | Start a new conversation |
 | `/quit`, `/exit`, `Ctrl+D` | Leave |
-| `Ctrl+C` | Cancel the current request, or leave at the prompt |
+| `Ctrl+C` | Cancel the current request or approval question, or leave at the prompt |
 
 Each command is a method of `ChatCli`, found in a dictionary: adding a command adds a method and a line, without touching the chat loop.
 
@@ -145,7 +172,7 @@ Each step maps a mechanism written by hand in the framework-free project to its 
 - [x] 0. Setup: uv, `langgraph`, `langchain-google-genai`, quality checks
 - [x] 1. Minimal graph: message state, a model node, an in-memory checkpointer and a thread
 - [x] 2. Tools: LangChain tools, a tool node and a conditional edge, recursion limit
-- [ ] 3. Human in the loop: confirm `write_note` by interrupting the graph and resuming it
+- [x] 3. Human in the loop: confirm `write_note` by interrupting the graph and resuming it
 - [ ] 4. Streaming and tracing
 - [ ] 5. Context management: trimming and summarizing messages
 - [ ] 6. Structured output with Pydantic
@@ -166,6 +193,10 @@ Some known limitations of the framework-free project were left on purpose, to be
 - With up to 6 attempts by default, a failing API can take a while before the error shows.
 - `langchain-google-genai` only turns the **first** `SystemMessage` into `system_instruction`: a system message placed later, with none before it, is silently dropped. The agent always puts it first, and a test checks it.
 - `/history` shows a tool request as an empty `[ai]` line: it does not say which tool was asked for. Step 4 (tracing) will show it.
+- Cancelling a turn removes its messages, not what its tools did: a note approved before a failure stays on disk, and the model does not know about it.
+- The framework-free project saw the model ask again for a declined call. With Gemini 3 and the same refusal message, a first trial did not show it, but a model is not deterministic: it is not proven gone.
+- The notes folder is relative to the folder the chat is started from.
+
 ## License
 
 [MIT](LICENSE)
