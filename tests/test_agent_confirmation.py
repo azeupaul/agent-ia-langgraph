@@ -1,4 +1,4 @@
-from langchain_core.messages import AIMessage, ToolCall
+from langchain_core.messages import AIMessage, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool, tool
 
 from agent_ia_langgraph.agent import Agent, ApprovalRequest
@@ -52,3 +52,21 @@ def test_an_approved_call_runs_once_and_the_turn_goes_on() -> None:
 
     assert reply == "The note is saved."
     assert notes.saved == ["Meeting"]
+
+
+def test_a_declined_call_does_not_run_and_the_model_is_told() -> None:
+    notes = NoteRecorder()
+    model = RecordingChatModel(
+        messages=iter([ask_to_save("Meeting", "call_1"), "I did not save it."])
+    )
+    agent = Agent(model, tools=[notes.as_tool()], confirm_tools={"save_note"})
+    agent.chat("Save a note about the meeting.")
+
+    reply = agent.resume(set())
+
+    assert reply == "I did not save it."
+    assert notes.saved == []
+    refusal = model.received[1][-1]
+    assert isinstance(refusal, ToolMessage)
+    assert refusal.status == "error"
+    assert "declined" in refusal.text

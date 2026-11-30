@@ -1,6 +1,6 @@
 """Conversational agent built as a LangGraph graph."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -13,12 +13,14 @@ from langchain_core.messages import (
     RemoveMessage,
     SystemMessage,
     ToolCall,
+    ToolMessage,
 )
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command, interrupt
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -29,6 +31,18 @@ DEFAULT_SYSTEM_PROMPT = (
     "Never make up real-time or live information. If no tool can provide "
     "it, say plainly that you cannot know it."
 )
+
+DECLINED_MESSAGE = (
+    "The user declined to run this tool. Do not retry it unless the user asks."
+)
+"""What the model reads when the user declines one of its tool calls."""
+
+
+class _AgentState(MessagesState):
+    """The graph state: the conversation, and the decisions of the last review."""
+
+    declined: list[str | None]
+    """The ids of the tool calls the user declined, set by the review node."""
 
 
 @dataclass(frozen=True)
@@ -87,11 +101,14 @@ class Agent:
         self._confirm_tools = frozenset(confirm_tools)
         self.reset()
 
-        graph_builder = StateGraph(MessagesState)
+        graph_builder = StateGraph(_AgentState, input_schema=MessagesState)
         graph_builder.add_node("call_model", self._call_model)
         graph_builder.add_edge(START, "call_model")
         if tools:
-            graph_builder.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+            tool_node = ToolNode(
+                tools, handle_tool_errors=True, wrap_tool_call=self._skip_declined
+            )
+            graph_builder.add_node("tools", tool_node)
             graph_builder.add_node("review_tool_calls", self._review_tool_calls)
             graph_builder.add_conditional_edges(
                 "call_model", tools_condition, {"tools": "review_tool_calls", END: END}
@@ -121,7 +138,7 @@ class Agent:
 
         return {"messages": [response]}
 
-    def _review_tool_calls(self, state: MessagesState) -> dict[str, list[str]]:
+    def _review_tool_calls(self, state: _AgentState) -> dict[str, list[str | None]]:
         """Graph node: pause the turn if the model asks for a tool to confirm.
 
         The node does nothing before `interrupt`, because LangGraph runs it
@@ -132,16 +149,46 @@ class Agent:
                 reply that asks for tools.
 
         Returns:
-            No update for now.
+            The update to merge into the state: the ids of the calls the user
+            declined, none if no call needed approval.
         """
         reply = state["messages"][-1]
         assert isinstance(reply, AIMessage)
         calls = [
             call for call in reply.tool_calls if call["name"] in self._confirm_tools
         ]
-        if calls:
-            interrupt(calls)
-        return {}
+        if not calls:
+            return {"declined": []}
+        approved = interrupt(calls)
+        return {
+            "declined": [call["id"] for call in calls if call["id"] not in approved]
+        }
+
+    def _skip_declined(
+        self,
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
+    ) -> ToolMessage | Command[Any]:
+        """Tool node wrapper: run a tool call, unless the user declined it.
+
+        Args:
+            request: The tool call, with the graph state that holds the
+                review's decisions.
+            execute: Runs the tool call.
+
+        Returns:
+            The tool's result, or a refusal with an error status that tells
+            the model the user declined the call.
+        """
+        call = request.tool_call
+        if call["id"] in request.state["declined"]:
+            return ToolMessage(
+                content=DECLINED_MESSAGE,
+                tool_call_id=call["id"],
+                name=call["name"],
+                status="error",
+            )
+        return execute(request)
 
     def chat(self, user_prompt: str) -> str | ApprovalRequest:
         """Send a user message and return the model's reply.
