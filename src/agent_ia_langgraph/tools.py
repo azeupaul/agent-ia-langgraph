@@ -219,11 +219,12 @@ def get_current_time(timezone: str) -> str:
     return datetime.now(ZoneInfo(timezone)).isoformat()
 
 
-TOOLS: tuple[BaseTool, ...] = (
-    get_current_time,
-    calculate,
-)
-"""The tools the agent gives the model, in the order the model sees them."""
+TOOLS_TO_CONFIRM = frozenset({"write_note"})
+"""The names of the tools that need the user's approval before they run.
+
+A tool that changes something outside the conversation, such as a file,
+belongs here.
+"""
 
 
 def build_tools(notes_dir: Path) -> tuple[BaseTool, ...]:

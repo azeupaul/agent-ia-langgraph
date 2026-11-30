@@ -2,16 +2,19 @@
 
 import os
 from collections.abc import Callable
+from pathlib import Path
 
 from dotenv import load_dotenv
+from langchain_core.messages import ToolCall
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from agent_ia_langgraph.agent import DEFAULT_SYSTEM_PROMPT, Agent
-from agent_ia_langgraph.tools import TOOLS
+from agent_ia_langgraph.agent import DEFAULT_SYSTEM_PROMPT, Agent, ApprovalRequest
+from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 EXIT_COMMANDS = {"/quit", "/exit"}
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MAX_DISPLAY_LENGTH = 80
+NOTES_DIR = Path("notes")
 
 
 def shorten(text: str, max_length: int = MAX_DISPLAY_LENGTH) -> str:
@@ -21,6 +24,12 @@ def shorten(text: str, max_length: int = MAX_DISPLAY_LENGTH) -> str:
         text = text[: max_length - 1] + "…"
 
     return text
+
+
+def format_call(call: ToolCall) -> str:
+    """Return a tool call as the user reads it, such as write_note(title='A')."""
+    args = ", ".join(f"{name}={value!r}" for name, value in call["args"].items())
+    return f"{call['name']}({shorten(args)})"
 
 
 class ChatCli:
@@ -48,7 +57,8 @@ class ChatCli:
         The user leaves with /quit, /exit, Ctrl+D, or Ctrl+C at the prompt.
         Ctrl+C during a request cancels only that request. A failed request
         prints the error and the chat goes on; the conversation is left as it
-        was before the request.
+        was before the request. A tool that needs approval is run only if the
+        user answers yes; Ctrl+C or Ctrl+D at the question cancels the request.
         """
         print("Welcome to your agent with LangGraph!")
         print("Available Commands:")
@@ -76,17 +86,37 @@ class ChatCli:
                 continue
 
             try:
-                reply = self._agent.chat(user_input)
-            except KeyboardInterrupt:
-                print("[request cancelled]")
+                result = self._agent.chat(user_input)
+                while isinstance(result, ApprovalRequest):
+                    result = self._agent.resume(self._ask_approval(result))
+            except (KeyboardInterrupt, EOFError):
+                self._agent.cancel()
+                print("\n[request cancelled]")
                 continue
             except Exception as error:
                 print(f"[error] {error}")
                 continue
 
-            print(f"AI: {reply}\n")
+            print(f"AI: {result}\n")
 
         print("Goodbye!")
+
+    def _ask_approval(self, request: ApprovalRequest) -> set[str]:
+        """Ask the user to approve each tool call of the request.
+
+        Args:
+            request: The calls waiting for approval.
+
+        Returns:
+            The ids of the approved calls. Any answer but yes declines.
+        """
+        approved = set()
+        for call in request.calls:
+            print(f"[approval] The model wants to run {format_call(call)}")
+            answer = input("Allow it? [y/N] ").strip().lower()
+            if answer in {"y", "yes"} and call["id"] is not None:
+                approved.add(call["id"])
+        return approved
 
     def _reset(self) -> None:
         """Start a new conversation.
@@ -116,7 +146,8 @@ def main() -> None:
     The configuration comes from the environment, which the .env file can
     fill: GEMINI_API_KEY (required) and GEMINI_MODEL (optional). A missing
     key stops the program with a config error; an invalid key only fails
-    at the first request.
+    at the first request. Notes written by the model go to the notes folder,
+    each after the user's approval.
     """
     load_dotenv()
     try:
@@ -124,5 +155,10 @@ def main() -> None:
     except ValueError as error:
         raise SystemExit(f"[config error] {error}") from error
 
-    agent = Agent(model, tools=TOOLS, system_prompt=DEFAULT_SYSTEM_PROMPT)
+    agent = Agent(
+        model,
+        tools=build_tools(NOTES_DIR),
+        confirm_tools=TOOLS_TO_CONFIRM,
+        system_prompt=DEFAULT_SYSTEM_PROMPT,
+    )
     ChatCli(agent).run()

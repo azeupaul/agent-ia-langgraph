@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from langchain_core.tools import BaseTool
 
-from agent_ia_langgraph.tools import build_tools
+from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 
 @pytest.fixture
@@ -17,6 +17,14 @@ def write_note(notes_dir: Path) -> BaseTool:
     """The write_note tool the agent gets, saving notes in notes_dir."""
     tools = {tool.name: tool for tool in build_tools(notes_dir)}
     return tools["write_note"]
+
+
+def test_write_note_needs_the_users_approval(notes_dir: Path) -> None:
+    tool_names = {tool.name for tool in build_tools(notes_dir)}
+
+    assert "write_note" in TOOLS_TO_CONFIRM
+    # A misspelled name would silently confirm nothing.
+    assert TOOLS_TO_CONFIRM.issubset(tool_names)
 
 
 def test_write_note_creates_the_notes_folder_and_the_note(
