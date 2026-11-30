@@ -2,6 +2,7 @@
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import Any
 from uuid import uuid4
 
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
@@ -18,7 +19,7 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an assistant that helps users solve problems.\n"
@@ -161,13 +162,48 @@ class Agent:
                 Ctrl+C, is raised again once the turn is cancelled: the
                 conversation is left as it was.
         """
-        before = {message.id for message in self.history}
+        self._before_turn: set[str | None] = {message.id for message in self.history}
+
+        return self._run({"messages": [HumanMessage(user_prompt)]})
+
+    def resume(self, approved: Collection[str]) -> str | ApprovalRequest:
+        """Go on with a turn paused by an `ApprovalRequest`.
+
+        The approved calls run, the others are declined, and the model goes on
+        with the turn.
+
+        Args:
+            approved: The ids of the calls the user approved, taken from the
+                `ApprovalRequest`.
+
+        Returns:
+            The text of the reply, or a new `ApprovalRequest` if the model asks
+            for another tool to confirm.
+
+        Raises:
+            BaseException: Any error from the model, or an interruption such as
+                Ctrl+C, is raised again once the whole turn is cancelled.
+        """
+        return self._run(Command(resume=list(approved)))
+
+    def _run(self, graph_input: MessagesState | Command[Any]) -> str | ApprovalRequest:
+        """Run the graph until the turn ends or pauses.
+
+        Args:
+            graph_input: The new user message, or the `Command` that resumes
+                a paused turn.
+
+        Returns:
+            The text of the reply, or an `ApprovalRequest` if the turn pauses.
+
+        Raises:
+            BaseException: Any error is raised again once the whole turn is
+                cancelled.
+        """
         try:
-            result = self._graph.invoke(
-                {"messages": [HumanMessage(user_prompt)]}, self._config
-            )
+            result = self._graph.invoke(graph_input, self._config)
         except BaseException:
-            self._cancel(before)
+            self._cancel(self._before_turn)
             raise
 
         if "__interrupt__" in result:
@@ -193,6 +229,7 @@ class Agent:
         The next turns use a new thread id. The previous conversation is not
         deleted: it stays in the checkpointer, but the agent no longer reads it.
         """
+        self._before_turn = set()
         self._config: RunnableConfig = {
             "configurable": {"thread_id": str(uuid4())},
             # LangGraph counts graph steps, not model calls: each model call

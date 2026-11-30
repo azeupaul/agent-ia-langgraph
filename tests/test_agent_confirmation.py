@@ -38,3 +38,17 @@ def test_a_call_to_a_tool_to_confirm_pauses_the_turn_before_it_runs() -> None:
     )
     assert result == ApprovalRequest(calls=[call])
     assert notes.saved == []
+
+
+def test_an_approved_call_runs_once_and_the_turn_goes_on() -> None:
+    notes = NoteRecorder()
+    model = RecordingChatModel(
+        messages=iter([ask_to_save("Meeting", "call_1"), "The note is saved."])
+    )
+    agent = Agent(model, tools=[notes.as_tool()], confirm_tools={"save_note"})
+    agent.chat("Save a note about the meeting.")
+
+    reply = agent.resume({"call_1"})
+
+    assert reply == "The note is saved."
+    assert notes.saved == ["Meeting"]
