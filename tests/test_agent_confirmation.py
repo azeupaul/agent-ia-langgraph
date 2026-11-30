@@ -54,6 +54,54 @@ def test_an_approved_call_runs_once_and_the_turn_goes_on() -> None:
     assert notes.saved == ["Meeting"]
 
 
+def test_calls_in_one_reply_are_reviewed_together_and_each_runs_at_most_once() -> None:
+    notes = NoteRecorder()
+    both = AIMessage(
+        content="",
+        tool_calls=[
+            ToolCall(name="save_note", args={"title": "Meeting"}, id="call_1"),
+            ToolCall(name="save_note", args={"title": "Secret"}, id="call_2"),
+        ],
+    )
+    model = RecordingChatModel(messages=iter([both, "One note is saved."]))
+    agent = Agent(model, tools=[notes.as_tool()], confirm_tools={"save_note"})
+
+    request = agent.chat("Save two notes.")
+    assert isinstance(request, ApprovalRequest)
+    assert [call["id"] for call in request.calls] == ["call_1", "call_2"]
+
+    reply = agent.resume({"call_1"})
+
+    # LangGraph runs a resumed node again from its start: the approved call
+    # must still run once, and the declined one never.
+    assert reply == "One note is saved."
+    assert notes.saved == ["Meeting"]
+
+
+def test_only_the_calls_to_tools_to_confirm_are_reviewed() -> None:
+    notes = NoteRecorder()
+
+    @tool
+    def get_time() -> str:
+        """Get the current time."""
+        return "10:00"
+
+    mixed = AIMessage(
+        content="",
+        tool_calls=[
+            ToolCall(name="get_time", args={}, id="call_1"),
+            ToolCall(name="save_note", args={"title": "Meeting"}, id="call_2"),
+        ],
+    )
+    model = RecordingChatModel(messages=iter([mixed]))
+    agent = Agent(model, tools=[get_time, notes.as_tool()], confirm_tools={"save_note"})
+
+    request = agent.chat("Save the time in a note.")
+
+    assert isinstance(request, ApprovalRequest)
+    assert [call["name"] for call in request.calls] == ["save_note"]
+
+
 def test_a_declined_call_does_not_run_and_the_model_is_told() -> None:
     notes = NoteRecorder()
     model = RecordingChatModel(
