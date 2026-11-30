@@ -1,13 +1,15 @@
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from agent_ia_langgraph.tools import TOOLS, get_current_time
+from agent_ia_langgraph.tools import build_tools, get_current_time
 
 
-@pytest.mark.parametrize("tool", TOOLS, ids=lambda tool: tool.name)
+# Building the tools writes nothing: the folder is only created with a note.
+@pytest.mark.parametrize("tool", build_tools(Path("notes")), ids=lambda tool: tool.name)
 def test_every_parameter_of_every_tool_is_described_to_the_model(
     tool: BaseTool,
 ) -> None:

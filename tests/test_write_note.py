@@ -73,6 +73,23 @@ def test_write_note_rejects_invalid_titles(
     assert not notes_dir.exists()
 
 
+def test_write_note_accepts_the_longest_allowed_content(
+    write_note: BaseTool, notes_dir: Path
+) -> None:
+    write_note.invoke({"title": "Long", "content": "x" * 10_000})
+
+    assert (notes_dir / "Long.md").stat().st_size == 10_000
+
+
+def test_write_note_rejects_a_too_long_content(
+    write_note: BaseTool, notes_dir: Path
+) -> None:
+    with pytest.raises(ValueError, match="too long"):
+        write_note.invoke({"title": "Long", "content": "x" * 10_001})
+
+    assert not notes_dir.exists()
+
+
 def test_write_note_never_overwrites_an_existing_note(
     write_note: BaseTool, notes_dir: Path
 ) -> None:
