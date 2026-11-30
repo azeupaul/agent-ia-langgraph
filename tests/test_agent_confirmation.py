@@ -1,3 +1,4 @@
+import pytest
 from langchain_core.messages import AIMessage, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool, tool
 
@@ -118,3 +119,57 @@ def test_a_declined_call_does_not_run_and_the_model_is_told() -> None:
     assert isinstance(refusal, ToolMessage)
     assert refusal.status == "error"
     assert "declined" in refusal.text
+
+
+def test_cancel_drops_the_paused_turn_and_the_next_turn_starts_afresh() -> None:
+    notes = NoteRecorder()
+    model = RecordingChatModel(
+        messages=iter(["Hello.", ask_to_save("Meeting", "call_1"), "Hi again."])
+    )
+    agent = Agent(model, tools=[notes.as_tool()], confirm_tools={"save_note"})
+    agent.chat("Hi.")
+    agent.chat("Save a note about the meeting.")
+
+    agent.cancel()
+
+    assert [(message.type, message.text) for message in agent.history] == [
+        ("human", "Hi."),
+        ("ai", "Hello."),
+    ]
+    # The paused question is gone: a new message starts a new turn.
+    assert agent.chat("Are you there?") == "Hi again."
+    assert notes.saved == []
+
+
+def test_cancel_without_a_paused_turn_changes_nothing() -> None:
+    model = RecordingChatModel(messages=iter(["Hello."]))
+    agent = Agent(model)
+    agent.chat("Hi.")
+
+    agent.cancel()
+
+    assert [(message.type, message.text) for message in agent.history] == [
+        ("human", "Hi."),
+        ("ai", "Hello."),
+    ]
+
+
+def test_a_turn_failing_after_its_approval_leaves_none_of_its_messages() -> None:
+    notes = NoteRecorder()
+    model = RecordingChatModel(
+        messages=iter(["Hello.", ask_to_save("Meeting", "call_1")]),
+        failure=RuntimeError("API unavailable"),
+        fail_from_call=3,
+    )
+    agent = Agent(model, tools=[notes.as_tool()], confirm_tools={"save_note"})
+    agent.chat("Hi.")
+    agent.chat("Save a note about the meeting.")
+
+    # The note is saved, then the model call that follows fails.
+    with pytest.raises(RuntimeError, match="API unavailable"):
+        agent.resume({"call_1"})
+
+    assert [(message.type, message.text) for message in agent.history] == [
+        ("human", "Hi."),
+        ("ai", "Hello."),
+    ]

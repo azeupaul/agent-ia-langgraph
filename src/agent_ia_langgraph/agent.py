@@ -233,6 +233,17 @@ class Agent:
         """
         return self._run(Command(resume=list(approved)))
 
+    def cancel(self) -> None:
+        """Drop a turn paused by an `ApprovalRequest`.
+
+        None of the paused calls run, and the conversation is left as it was
+        before the turn: the next message starts a new turn. Without a paused
+        turn, it does nothing.
+        """
+        if not self._graph.get_state(self._config).interrupts:
+            return
+        self._cancel(self._before_turn)
+
     def _run(self, graph_input: MessagesState | Command[Any]) -> str | ApprovalRequest:
         """Run the graph until the turn ends or pauses.
 
