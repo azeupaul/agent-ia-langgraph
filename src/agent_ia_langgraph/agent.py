@@ -1,20 +1,24 @@
 """Conversational agent built as a LangGraph graph."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from uuid import uuid4
 
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import (
+    AIMessage,
     BaseMessage,
     HumanMessage,
     RemoveMessage,
     SystemMessage,
+    ToolCall,
 )
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.types import interrupt
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an assistant that helps users solve problems.\n"
@@ -24,6 +28,19 @@ DEFAULT_SYSTEM_PROMPT = (
     "Never make up real-time or live information. If no tool can provide "
     "it, say plainly that you cannot know it."
 )
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """Tool calls that wait for the user's approval before they run.
+
+    `Agent.chat` returns it instead of a reply when the model asks for a tool
+    to confirm. The turn is paused: `Agent.resume` goes on with it, and
+    `Agent.cancel` drops it.
+    """
+
+    calls: list[ToolCall]
+    """The calls to approve, each with its name, arguments and id."""
 
 
 class Agent:
@@ -40,6 +57,7 @@ class Agent:
         model: BaseChatModel,
         *,
         tools: Sequence[BaseTool] = (),
+        confirm_tools: Collection[str] = (),
         system_prompt: str | None = None,
         max_iterations: int = 10,
     ) -> None:
@@ -50,6 +68,9 @@ class Agent:
             tools: Tools the model may ask to run, such as `calculate`. Each
                 requested tool runs and its result goes back to the model, until it
                 answers with text. With no tools, the model only answers.
+            confirm_tools: The names of the tools that need the user's approval
+                before they run, such as "write_note". A call to one of them
+                pauses the turn: `chat` returns an `ApprovalRequest`.
             system_prompt: Instructions sent before the conversation on every model
                 call. They are not stored in the conversation. None sends none.
             max_iterations: The most model calls in one turn. A turn that needs
@@ -62,6 +83,7 @@ class Agent:
         )
         self._system_prompt = system_prompt
         self._max_iterations = max_iterations
+        self._confirm_tools = frozenset(confirm_tools)
         self.reset()
 
         graph_builder = StateGraph(MessagesState)
@@ -69,7 +91,11 @@ class Agent:
         graph_builder.add_edge(START, "call_model")
         if tools:
             graph_builder.add_node("tools", ToolNode(tools, handle_tool_errors=True))
-            graph_builder.add_conditional_edges("call_model", tools_condition)
+            graph_builder.add_node("review_tool_calls", self._review_tool_calls)
+            graph_builder.add_conditional_edges(
+                "call_model", tools_condition, {"tools": "review_tool_calls", END: END}
+            )
+            graph_builder.add_edge("review_tool_calls", "tools")
             graph_builder.add_edge("tools", "call_model")
         else:
             graph_builder.add_edge("call_model", END)
@@ -94,7 +120,29 @@ class Agent:
 
         return {"messages": [response]}
 
-    def chat(self, user_prompt: str) -> str:
+    def _review_tool_calls(self, state: MessagesState) -> dict[str, list[str]]:
+        """Graph node: pause the turn if the model asks for a tool to confirm.
+
+        The node does nothing before `interrupt`, because LangGraph runs it
+        again from the start when the turn resumes.
+
+        Args:
+            state: The current state of the graph, ending with the model's
+                reply that asks for tools.
+
+        Returns:
+            No update for now.
+        """
+        reply = state["messages"][-1]
+        assert isinstance(reply, AIMessage)
+        calls = [
+            call for call in reply.tool_calls if call["name"] in self._confirm_tools
+        ]
+        if calls:
+            interrupt(calls)
+        return {}
+
+    def chat(self, user_prompt: str) -> str | ApprovalRequest:
         """Send a user message and return the model's reply.
 
         The message and the reply are added to the conversation,
@@ -104,7 +152,9 @@ class Agent:
             user_prompt: What the user typed.
 
         Returns:
-            The text of the reply, without its other content blocks.
+            The text of the reply, without its other content blocks, or an
+            `ApprovalRequest` if the model asks for a tool to confirm: the turn
+            is then paused until `resume` or `cancel`.
 
         Raises:
             BaseException: Any error from the model, or an interruption such as
@@ -120,6 +170,8 @@ class Agent:
             self._cancel(before)
             raise
 
+        if "__interrupt__" in result:
+            return ApprovalRequest(calls=result["__interrupt__"][0].value)
         reply: BaseMessage = result["messages"][-1]
 
         return reply.text
@@ -144,8 +196,10 @@ class Agent:
         self._config: RunnableConfig = {
             "configurable": {"thread_id": str(uuid4())},
             # LangGraph counts graph steps, not model calls: each model call
-            # takes two steps, its own and the tool step that follows.
-            "recursion_limit": 2 * self._max_iterations,
+            # takes three steps (the model, the review of its tool calls, the
+            # tools), and the last one only the first. n model calls thus take
+            # 3n - 2 steps, and the limit must be one more.
+            "recursion_limit": 3 * self._max_iterations - 1,
         }
 
     def _cancel(self, before: set[str | None]) -> None:

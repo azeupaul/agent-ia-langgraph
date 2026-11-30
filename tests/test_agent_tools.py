@@ -87,12 +87,23 @@ def always_asks_for_weather() -> RecordingChatModel:
 
 def test_a_turn_stops_after_max_iterations_and_leaves_no_messages() -> None:
     model = always_asks_for_weather()
+    tool_runs: list[str] = []
+
+    @tool
+    def get_weather(city: str) -> str:
+        """Get the current weather in a city."""
+        tool_runs.append(city)
+        return f"Sunny in {city}"
+
     agent = Agent(model, tools=[get_weather], max_iterations=2)
 
     with pytest.raises(GraphRecursionError):
         agent.chat("What is the weather in Douala?")
 
     assert len(model.received) == 2
+    # The tools the last model call asked for do not run: no model would read
+    # their results.
+    assert len(tool_runs) == 1
     assert agent.history == []
 
 

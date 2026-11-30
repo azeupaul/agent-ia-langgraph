@@ -1,0 +1,40 @@
+from langchain_core.messages import AIMessage, ToolCall
+from langchain_core.tools import BaseTool, tool
+
+from agent_ia_langgraph.agent import Agent, ApprovalRequest
+from tests.fakes import RecordingChatModel
+
+
+class NoteRecorder:
+    """A sensitive tool for the tests: it records the notes it saves."""
+
+    def __init__(self) -> None:
+        self.saved: list[str] = []
+
+    def save_note(self, title: str) -> str:
+        """Save a note."""
+        self.saved.append(title)
+        return f"Saved {title}"
+
+    def as_tool(self) -> BaseTool:
+        return tool(self.save_note)
+
+
+def ask_to_save(title: str, call_id: str) -> AIMessage:
+    """A model reply that asks for save_note, as Gemini would."""
+    call = ToolCall(name="save_note", args={"title": title}, id=call_id)
+    return AIMessage(content="", tool_calls=[call])
+
+
+def test_a_call_to_a_tool_to_confirm_pauses_the_turn_before_it_runs() -> None:
+    notes = NoteRecorder()
+    model = RecordingChatModel(messages=iter([ask_to_save("Meeting", "call_1")]))
+    agent = Agent(model, tools=[notes.as_tool()], confirm_tools={"save_note"})
+
+    result = agent.chat("Save a note about the meeting.")
+
+    call = ToolCall(
+        name="save_note", args={"title": "Meeting"}, id="call_1", type="tool_call"
+    )
+    assert result == ApprovalRequest(calls=[call])
+    assert notes.saved == []
