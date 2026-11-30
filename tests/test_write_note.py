@@ -30,6 +30,49 @@ def test_write_note_creates_the_notes_folder_and_the_note(
     assert (notes_dir / "Meeting.md").read_text(encoding="utf-8") == "Thursday at 10"
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Meeting",
+        "todo_2026-11",
+        "Réunion à 10h",  # \w accepts accented letters
+        "a" * 50,
+    ],
+)
+def test_write_note_accepts_valid_titles(
+    write_note: BaseTool, notes_dir: Path, title: str
+) -> None:
+    write_note.invoke({"title": title, "content": "ok"})
+
+    assert (notes_dir / f"{title}.md").read_text(encoding="utf-8") == "ok"
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        # Paths that would leave the notes folder
+        "../outside",
+        "../../.bashrc",
+        "/etc/passwd",
+        "sub/folder",
+        "back\\slash",
+        # Not a plain file name
+        "with.dot",
+        "line\nbreak",
+        "",
+        "a" * 51,
+    ],
+)
+def test_write_note_rejects_invalid_titles(
+    write_note: BaseTool, notes_dir: Path, title: str
+) -> None:
+    with pytest.raises(ValueError, match="Invalid title"):
+        write_note.invoke({"title": title, "content": "x"})
+
+    # Nothing is written, not even the folder.
+    assert not notes_dir.exists()
+
+
 def test_write_note_never_overwrites_an_existing_note(
     write_note: BaseTool, notes_dir: Path
 ) -> None:

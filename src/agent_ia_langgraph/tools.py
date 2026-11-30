@@ -3,6 +3,7 @@
 import ast
 import math
 import operator
+import re
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -141,6 +142,9 @@ def calculate(expression: str) -> float:
 class NoteStore:
     """Notes saved as Markdown files in a folder."""
 
+    _TITLE_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[\w -]{1,50}")
+    """Allowed titles: no dot or slash, so a note never leaves its folder."""
+
     def __init__(self, directory: Path) -> None:
         """Initialize the store.
 
@@ -167,8 +171,14 @@ class NoteStore:
             The path of the saved note.
 
         Raises:
-            ValueError: If a note with this title already exists.
+            ValueError: If the title is invalid or a note with this title
+                already exists.
         """
+        if not self._TITLE_PATTERN.fullmatch(title):
+            raise ValueError(
+                f"Invalid title {title!r}: use 1 to 50 letters, digits, spaces, "
+                "'_' or '-', without dots or slashes"
+            )
         self._directory.mkdir(parents=True, exist_ok=True)
         path = self._directory / f"{title}.md"
         try:
