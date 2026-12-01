@@ -1,7 +1,14 @@
-from langchain_core.messages import AIMessage, ToolCall
+from langchain_core.messages import AIMessage, ToolCall, UsageMetadata
 from langchain_core.tools import tool
 
-from agent_ia_langgraph.agent import Agent, Reply, TextChunk, ToolDone, ToolRequested
+from agent_ia_langgraph.agent import (
+    Agent,
+    ModelCalled,
+    Reply,
+    TextChunk,
+    ToolDone,
+    ToolRequested,
+)
 from tests.fakes import RecordingChatModel
 
 
@@ -89,3 +96,32 @@ def test_the_stream_shows_each_tool_call_and_its_result() -> None:
     assert error.failed
     assert "Unknown city: Atlantis" in error.result
     assert len(trace) == 4
+
+
+def usage(input_tokens: int, output_tokens: int) -> UsageMetadata:
+    """The token counts of a model call, as Gemini reports them."""
+    return UsageMetadata(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens,
+    )
+
+
+def test_the_stream_reports_each_model_call_with_its_tokens() -> None:
+    call = ToolCall(name="get_weather", args={"city": "Douala"}, id="call_1")
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                AIMessage(content="", tool_calls=[call], usage_metadata=usage(10, 5)),
+                AIMessage(content="Sunny in Douala.", usage_metadata=usage(30, 4)),
+            ]
+        )
+    )
+    agent = Agent(model, tools=[get_weather])
+
+    events = list(agent.chat_stream("What is the weather in Douala?"))
+
+    assert [e for e in events if isinstance(e, ModelCalled)] == [
+        ModelCalled(number=1, input_tokens=10, output_tokens=5),
+        ModelCalled(number=2, input_tokens=30, output_tokens=4),
+    ]

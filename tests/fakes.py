@@ -63,7 +63,8 @@ class RecordingChatModel(GenericFakeChatModel):
     ) -> Iterator[ChatGenerationChunk]:
         # GenericFakeChatModel streams only text replies: it rejects a list of
         # content blocks, as Gemini 3 sends, and drops tool calls. This streams
-        # the text word by word, then the tool calls, like Gemini.
+        # the text word by word, then the tool calls and the token counts, like
+        # Gemini.
         reply = self._generate(messages, stop, run_manager, **kwargs)
         message = reply.generations[0].message
         if isinstance(message.content, str):
@@ -87,6 +88,9 @@ class RecordingChatModel(GenericFakeChatModel):
             chunks.append(
                 AIMessageChunk(content="", id=message.id, tool_call_chunks=tool_chunks)
             )
+        if isinstance(message, AIMessage) and message.usage_metadata:
+            # Gemini sends the token counts with the last chunk.
+            chunks[-1].usage_metadata = message.usage_metadata
         for chunk in chunks:
             yield ChatGenerationChunk(message=chunk)
 

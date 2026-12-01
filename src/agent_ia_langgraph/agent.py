@@ -9,6 +9,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass
+from itertools import count
 from typing import Any
 from uuid import uuid4
 
@@ -67,6 +68,16 @@ class Reply:
 
 
 @dataclass(frozen=True)
+class ModelCalled:
+    """The model has answered one call, with what it cost in tokens."""
+
+    number: int
+    """The call's number in the stream, from 1. A resumed turn counts again."""
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True)
 class ToolRequested:
     """The model asks for a tool call, before it runs or waits for approval."""
 
@@ -97,7 +108,7 @@ class ApprovalRequest:
     """The calls to approve, each with its name, arguments and id."""
 
 
-Event = TextChunk | ToolRequested | ToolDone | Reply | ApprovalRequest
+Event = TextChunk | ModelCalled | ToolRequested | ToolDone | Reply | ApprovalRequest
 """Everything a turn's stream yields, in the order it happens."""
 
 
@@ -324,19 +335,29 @@ class Agent:
         self._cancel(self._before_turn)
 
     @staticmethod
-    def _trace(updates: dict[str, Any]) -> Iterator[ToolRequested | ToolDone]:
+    def _trace(
+        updates: dict[str, Any], numbers: Iterator[int]
+    ) -> Iterator[ModelCalled | ToolRequested | ToolDone]:
         """Turn the updates of the graph's nodes into tool events.
 
         Args:
             updates: The updates of the nodes that just ran, by node name.
+            numbers: Gives the number of each model call in the turn.
 
         Yields:
-            A `ToolRequested` for each call the model asks for, and a
-            `ToolDone` for each result of the tool node.
+            A `ModelCalled` for each reply of the model, a `ToolRequested` for
+            each call it asks for, and a `ToolDone` for each result of the tool
+            node.
         """
         for node, update in updates.items():
             if node == "call_model":
                 for message in update["messages"]:
+                    usage = message.usage_metadata or {}
+                    yield ModelCalled(
+                        number=next(numbers),
+                        input_tokens=usage.get("input_tokens", 0),
+                        output_tokens=usage.get("output_tokens", 0),
+                    )
                     for call in message.tool_calls:
                         yield ToolRequested(name=call["name"], args=call["args"])
             elif node == "tools":
@@ -382,6 +403,7 @@ class Agent:
             BaseException: Any error is raised again once the whole turn is
                 cancelled.
         """
+        numbers = count(start=1)
         try:
             for part in self._graph.stream(
                 graph_input,
@@ -394,7 +416,7 @@ class Agent:
                     if chunk.text:
                         yield TextChunk(text=chunk.text)
                 elif part["type"] == "updates":
-                    yield from self._trace(part["data"])
+                    yield from self._trace(part["data"], numbers)
         except BaseException:
             self._cancel(self._before_turn)
             raise
