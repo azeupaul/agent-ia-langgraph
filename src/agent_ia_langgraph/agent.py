@@ -1,6 +1,6 @@
 """Conversational agent built as a LangGraph graph."""
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Generator, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -43,6 +43,20 @@ class _AgentState(MessagesState):
 
     declined: list[str | None]
     """The ids of the tool calls the user declined, set by the review node."""
+
+
+@dataclass(frozen=True)
+class TextChunk:
+    """A piece of the model's reply, as it is generated."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Reply:
+    """The whole reply of the model, which ends the turn."""
+
+    text: str
 
 
 @dataclass(frozen=True)
@@ -213,6 +227,27 @@ class Agent:
 
         return self._run({"messages": [HumanMessage(user_prompt)]})
 
+    def chat_stream(
+        self, user_prompt: str
+    ) -> Generator[TextChunk | Reply | ApprovalRequest]:
+        """Send a user message and yield the reply as it is generated.
+
+        Same as `chat`, but the reply comes in pieces.
+
+        Args:
+            user_prompt: What the user typed.
+
+        Yields:
+            The pieces of the reply, then the whole `Reply`, or an
+            `ApprovalRequest` if the model asks for a tool to confirm.
+
+        Raises:
+            BaseException: Any error from the model, or an interruption such as
+                Ctrl+C, is raised again once the turn is cancelled.
+        """
+        self._before_turn = {message.id for message in self.history}
+        return self._stream({"messages": [HumanMessage(user_prompt)]})
+
     def resume(self, approved: Collection[str]) -> str | ApprovalRequest:
         """Go on with a turn paused by an `ApprovalRequest`.
 
@@ -270,6 +305,41 @@ class Agent:
 
         return reply.text
 
+    def _stream(
+        self, graph_input: MessagesState | Command[Any]
+    ) -> Generator[TextChunk | Reply | ApprovalRequest]:
+        """Run the graph and yield the turn's events as they come.
+
+        Args:
+            graph_input: The new user message, or the `Command` that resumes
+                a paused turn.
+
+        Yields:
+            The pieces of the reply, then the whole `Reply`, or an
+            `ApprovalRequest` if the turn pauses.
+
+        Raises:
+            BaseException: Any error is raised again once the whole turn is
+                cancelled.
+        """
+        try:
+            for part in self._graph.stream(
+                graph_input, self._config, stream_mode=["messages"], version="v2"
+            ):
+                if part["type"] == "messages":
+                    chunk, _metadata = part["data"]
+                    if chunk.text:
+                        yield TextChunk(text=chunk.text)
+        except BaseException:
+            self._cancel(self._before_turn)
+            raise
+
+        snapshot = self._graph.get_state(self._config)
+        if snapshot.interrupts:
+            yield ApprovalRequest(calls=snapshot.interrupts[0].value)
+            return
+        yield Reply(text=snapshot.values["messages"][-1].text)
+
     @property
     def history(self) -> list[BaseMessage]:
         """The conversation so far, oldest message first.
@@ -309,6 +379,10 @@ class Agent:
         Args:
             before: The ids of the messages before the turn.
         """
+        # A stream closed during a step leaves that step's writes pending:
+        # get_state shows them, but update_state would not find them. An empty
+        # update drops them, so that history only shows saved messages.
+        self._graph.update_state(self._config, None)
         added = {
             message.id
             for message in self.history
