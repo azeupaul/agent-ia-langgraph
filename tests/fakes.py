@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Callable, Iterator, Sequence
+from operator import itemgetter
 from typing import Any, override
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -10,10 +11,11 @@ from langchain_core.language_models import LanguageModelInput
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.messages.tool import tool_call_chunk
+from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnablePassthrough
 from langchain_core.tools import BaseTool
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 
 class RecordingChatModel(GenericFakeChatModel):
@@ -99,6 +101,31 @@ class RecordingChatModel(GenericFakeChatModel):
             chunks[-1].usage_metadata = message.usage_metadata
         for chunk in chunks:
             yield ChatGenerationChunk(message=chunk)
+
+    @override
+    def with_structured_output(
+        self,
+        schema: dict[str, Any] | type,
+        *,
+        include_raw: bool = False,
+        **kwargs: Any,
+    ) -> Runnable[LanguageModelInput, dict[str, Any] | BaseModel]:
+        # The inherited version asks for the schema as a tool call. Gemini's
+        # "json_schema" mode, which the agent uses, replies with JSON text that
+        # a PydanticOutputParser reads: this does the same, with the same
+        # parser and the same {"raw", "parsed", "parsing_error"} result.
+        if not include_raw or not isinstance(schema, type):
+            raise NotImplementedError("only include_raw=True with a Pydantic schema")
+        parser: PydanticOutputParser[BaseModel] = PydanticOutputParser(
+            pydantic_object=schema
+        )
+        parse = RunnablePassthrough.assign(
+            parsed=itemgetter("raw") | parser, parsing_error=lambda _: None
+        ).with_fallbacks(
+            [RunnablePassthrough.assign(parsed=lambda _: None)],
+            exception_key="parsing_error",
+        )
+        return {"raw": self} | parse
 
     @override
     def bind_tools(

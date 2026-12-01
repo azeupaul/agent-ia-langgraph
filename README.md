@@ -232,7 +232,7 @@ The tests never call Gemini. They go through the real graph and checkpointer, an
 
 Each step maps a mechanism written by hand in the framework-free project to its LangGraph equivalent.
 
-- [x] 0. Setup: uv, `langgraph`, `langchain-google-genai`, quality checks
+- [x] 0. Setup: uv, `langgraph`, `langchain-google-genai`, quality checks, and a fake chat model for the tests (`RecordingChatModel`), built from the start instead of at the end
 - [x] 1. Minimal graph: message state, a model node, an in-memory checkpointer and a thread
 - [x] 2. Tools: LangChain tools, a tool node and a conditional edge, recursion limit
 - [x] 3. Human in the loop: confirm `write_note` by interrupting the graph and resuming it
@@ -240,7 +240,6 @@ Each step maps a mechanism written by hand in the framework-free project to its 
 - [x] 5. Context management: trimming and summarizing messages
 - [ ] 6. Structured output with Pydantic
 - [ ] 7. Planning with replanning (plan-and-execute)
-- [ ] 8. Tests: a fake chat model compared with the fake Gemini client
 - [ ] Beyond the framework-free project
   - [ ] Evaluation: a question set, LLM as a judge, before/after comparisons
   - [ ] RAG: long-term memory over the notes written by `write_note`

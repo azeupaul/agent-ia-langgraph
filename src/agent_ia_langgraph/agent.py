@@ -33,6 +33,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command, interrupt
+from pydantic import BaseModel
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an assistant that helps users solve problems.\n"
@@ -61,6 +62,14 @@ SUMMARY_INSTRUCTION = (
 
 SUMMARY_PREFIX = "Summary of the earlier conversation:\n"
 """Put before the summary, in the system prompt and in the next summary request."""
+
+EXTRACT_INSTRUCTION = (
+    "You extract information from the conversation into JSON that follows "
+    "the given schema.\n"
+    "Use only what the conversation says: never make anything up. When a "
+    "value is not given, leave it empty if the schema allows it."
+)
+"""The instructions of the model call that extracts structured information."""
 
 
 class _AgentState(MessagesState):
@@ -218,7 +227,8 @@ class Agent:
         )
         self._system_prompt = system_prompt
         self._max_iterations = max_iterations
-        self._summarizer = model
+        # The summary and the extraction need the model without tools.
+        self._model_without_tools = model
         self._max_history_tokens = max_history_tokens
         self._keep_recent_turns = keep_recent_turns
         self._confirm_tools = frozenset(confirm_tools)
@@ -300,7 +310,7 @@ class Agent:
         if state.get("summary"):
             transcript = f"{SUMMARY_PREFIX}{state['summary']}\n\n{transcript}"
         try:
-            reply = self._summarizer.invoke(
+            reply = self._model_without_tools.invoke(
                 [SystemMessage(content=SUMMARY_INSTRUCTION), HumanMessage(transcript)]
             )
         except Exception as error:
@@ -558,6 +568,37 @@ class Agent:
             yield ApprovalRequest(calls=snapshot.interrupts[0].value)
             return
         yield Reply(text=snapshot.values["messages"][-1].text)
+
+    def extract[T: BaseModel](self, instruction: str, schema: type[T]) -> T:
+        """Ask a question about the conversation and get the answer as an object.
+
+        The model sees the summary and the conversation, then the instruction,
+        and answers with JSON that follows the schema. It has no tools, and the
+        question is not added to the conversation.
+
+        Args:
+            instruction: What to extract, such as "List the tasks I mentioned".
+            schema: The Pydantic model the answer must follow.
+
+        Returns:
+            The answer, as an instance of the schema.
+        """
+        sections = [EXTRACT_INSTRUCTION]
+        if self.summary:
+            sections.append(SUMMARY_PREFIX + self.summary)
+        request = [
+            SystemMessage(content="\n\n".join(sections)),
+            *self.history,
+            HumanMessage(instruction),
+        ]
+        structured = self._model_without_tools.with_structured_output(
+            schema, method="json_schema", include_raw=True
+        )
+        result = structured.invoke(request)
+        assert isinstance(result, dict)
+        parsed = result["parsed"]
+        assert isinstance(parsed, schema)
+        return parsed
 
     @property
     def history(self) -> list[BaseMessage]:
