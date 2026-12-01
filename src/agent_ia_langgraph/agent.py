@@ -18,10 +18,13 @@ from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
+    RemoveMessage,
     SystemMessage,
     ToolCall,
     ToolMessage,
+    get_buffer_string,
 )
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -44,12 +47,29 @@ DECLINED_MESSAGE = (
 )
 """What the model reads when the user declines one of its tool calls."""
 
+SUMMARY_INSTRUCTION = (
+    "You summarize a conversation between a user and an assistant, so that "
+    "the assistant can go on with it without the original messages.\n"
+    "Keep every fact, decision, name, number and open question that may "
+    "matter later, including what the tools returned. Leave out greetings "
+    "and small talk.\n"
+    "Write in the language of the conversation, as short paragraphs or "
+    "bullet points. Reply with the summary only."
+)
+"""The instructions of the model call that summarizes the old turns."""
+
+SUMMARY_PREFIX = "Summary of the earlier conversation:\n"
+"""Put before the summary, in the system prompt and in the next summary request."""
+
 
 class _AgentState(MessagesState):
     """The graph state: the conversation, and the decisions of the last review."""
 
     declined: list[str | None]
     """The ids of the tool calls the user declined, set by the review node."""
+
+    summary: str
+    """The summary of the turns removed from the conversation, if any."""
 
 
 @dataclass(frozen=True)
@@ -128,6 +148,8 @@ class Agent:
         confirm_tools: Collection[str] = (),
         system_prompt: str | None = None,
         max_iterations: int = 10,
+        max_history_tokens: int | None = None,
+        keep_recent_turns: int = 2,
     ) -> None:
         """Create an agent with an empty conversation.
 
@@ -145,18 +167,29 @@ class Agent:
                 more raises GraphRecursionError and is cancelled, so the
                 conversation is left as it was. It guards against a model that
                 keeps asking for tools.
+            max_history_tokens: Beyond this many tokens in the old turns, those
+                before the `keep_recent_turns` last ones, they are replaced by a
+                summary at the start of the next turn. The summary goes in the
+                system prompt. None never summarizes.
+            keep_recent_turns: The most recent turns kept as they are when the
+                conversation is summarized.
         """
         self._model: Runnable[LanguageModelInput, BaseMessage] = (
             model.bind_tools(tools) if tools else model
         )
         self._system_prompt = system_prompt
         self._max_iterations = max_iterations
+        self._summarizer = model
+        self._max_history_tokens = max_history_tokens
+        self._keep_recent_turns = keep_recent_turns
         self._confirm_tools = frozenset(confirm_tools)
         self.reset()
 
         graph_builder = StateGraph(_AgentState, input_schema=MessagesState)
         graph_builder.add_node("call_model", self._call_model)
-        graph_builder.add_edge(START, "call_model")
+        graph_builder.add_node("summarize_history", self._summarize_history)
+        graph_builder.add_edge(START, "summarize_history")
+        graph_builder.add_edge("summarize_history", "call_model")
         if tools:
             tool_node = ToolNode(
                 tools, handle_tool_errors=True, wrap_tool_call=self._skip_declined
@@ -173,7 +206,7 @@ class Agent:
 
         self._graph = graph_builder.compile(checkpointer=InMemorySaver())
 
-    def _call_model(self, state: MessagesState) -> dict[str, list[BaseMessage]]:
+    def _call_model(self, state: _AgentState) -> dict[str, list[BaseMessage]]:
         """Graph node: send the conversation to the model.
 
         Args:
@@ -184,12 +217,55 @@ class Agent:
             `add_messages` reducer appends to the conversation.
         """
         messages = state["messages"]
-        if self._system_prompt is not None:
-            messages = [SystemMessage(content=self._system_prompt), *messages]
+        sections = [self._system_prompt] if self._system_prompt else []
+        if state.get("summary"):
+            sections.append(SUMMARY_PREFIX + state["summary"])
+        if sections:
+            messages = [SystemMessage(content="\n\n".join(sections)), *messages]
 
         response = self._model.invoke(messages)
 
         return {"messages": [response]}
+
+    def _summarize_history(self, state: _AgentState) -> dict[str, Any]:
+        """Graph node: replace the old turns with a summary, past the threshold.
+
+        It runs at the start of each turn. Only the turns a summary can remove
+        count toward the threshold: not the kept turns, nor the system prompt,
+        nor the summary itself. So a summary can never be needed again right
+        after one.
+
+        Args:
+            state: The current state of the graph, with the new user message.
+
+        Returns:
+            The update to merge into the state: the new summary and the removal
+            of the old turns, or nothing below the threshold.
+        """
+        if self._max_history_tokens is None:
+            return {}
+        messages = state["messages"]
+        starts = [
+            index
+            for index, message in enumerate(messages)
+            if isinstance(message, HumanMessage)
+        ]
+        if len(starts) <= self._keep_recent_turns:
+            return {}
+        old = messages[: starts[-self._keep_recent_turns]]
+        if count_tokens_approximately(old) <= self._max_history_tokens:
+            return {}
+
+        transcript = get_buffer_string(old)
+        if state.get("summary"):
+            transcript = f"{SUMMARY_PREFIX}{state['summary']}\n\n{transcript}"
+        reply = self._summarizer.invoke(
+            [SystemMessage(content=SUMMARY_INSTRUCTION), HumanMessage(transcript)]
+        )
+        return {
+            "summary": reply.text,
+            "messages": [RemoveMessage(id=message.id) for message in old if message.id],
+        }
 
     def _review_tool_calls(self, state: _AgentState) -> dict[str, list[str | None]]:
         """Graph node: pause the turn if the model asks for a tool to confirm.
@@ -450,11 +526,12 @@ class Agent:
         self._before_turn = None
         self._config: RunnableConfig = {
             "configurable": {"thread_id": str(uuid4())},
-            # LangGraph counts graph steps, not model calls: each model call
-            # takes three steps (the model, the review of its tool calls, the
-            # tools), and the last one only the first. n model calls thus take
-            # 3n - 2 steps, and the limit must be one more.
-            "recursion_limit": 3 * self._max_iterations - 1,
+            # LangGraph counts graph steps, not model calls. A turn starts with
+            # the summary step, then each model call takes three steps (the
+            # model, the review of its tool calls, the tools) and the last one
+            # only the first. n model calls thus take 3n - 1 steps, and the
+            # limit must be one more.
+            "recursion_limit": 3 * self._max_iterations,
         }
 
     def _cancel(self) -> None:
