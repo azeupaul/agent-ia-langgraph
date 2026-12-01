@@ -103,3 +103,44 @@ def test_a_cancelled_turn_brings_back_the_turns_its_summary_removed() -> None:
         "Hi, I am Paul.",
         "Hello Paul.",
     ]
+
+
+def test_a_failed_summary_keeps_the_conversation_and_the_turn_goes_on() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Hello Paul.", "Nice city."]),
+        failure=RuntimeError("Summary unavailable"),
+        fail_from_call=2,  # the summary request, at the start of turn 2
+        fail_until_call=2,
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+
+    reply = agent.chat("I live in Douala.")
+
+    assert reply == "Nice city."
+    assert [message.text for message in agent.history] == [
+        "Hi, I am Paul.",
+        "Hello Paul.",
+        "I live in Douala.",
+        "Nice city.",
+    ]
+
+
+def test_ctrl_c_during_the_summary_cancels_the_turn() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Hello Paul.", "Nice city."]),
+        failure=KeyboardInterrupt(),
+        fail_from_call=2,  # the summary request only
+        fail_until_call=2,
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+
+    # The user wants to stop: it is not a failed summary to work around.
+    with pytest.raises(KeyboardInterrupt):
+        agent.chat("I live in Douala.")
+
+    assert [message.text for message in agent.history] == [
+        "Hi, I am Paul.",
+        "Hello Paul.",
+    ]

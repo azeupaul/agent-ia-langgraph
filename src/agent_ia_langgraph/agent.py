@@ -240,7 +240,8 @@ class Agent:
 
         Returns:
             The update to merge into the state: the new summary and the removal
-            of the old turns, or nothing below the threshold.
+            of the old turns, or nothing below the threshold or if the summary
+            fails.
         """
         if self._max_history_tokens is None:
             return {}
@@ -259,9 +260,14 @@ class Agent:
         transcript = get_buffer_string(old)
         if state.get("summary"):
             transcript = f"{SUMMARY_PREFIX}{state['summary']}\n\n{transcript}"
-        reply = self._summarizer.invoke(
-            [SystemMessage(content=SUMMARY_INSTRUCTION), HumanMessage(transcript)]
-        )
+        try:
+            reply = self._summarizer.invoke(
+                [SystemMessage(content=SUMMARY_INSTRUCTION), HumanMessage(transcript)]
+            )
+        except Exception:
+            # The user's message is waiting: a failed summary must not fail
+            # the turn. The next turn tries again.
+            return {}
         return {
             "summary": reply.text,
             "messages": [RemoveMessage(id=message.id) for message in old if message.id],

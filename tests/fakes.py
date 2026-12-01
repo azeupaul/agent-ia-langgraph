@@ -37,6 +37,10 @@ class RecordingChatModel(GenericFakeChatModel):
     """The first call, counted from 1, that raises `failure`. The earlier calls
     reply as scripted, so a turn can fail after a tool call."""
 
+    fail_until_call: int | None = None
+    """The last call that raises `failure`, None for every call after
+    `fail_from_call`. The later calls reply as scripted again."""
+
     bound_tools: list[str] = Field(default_factory=list)
     """The names of the tools declared with `bind_tools`."""
 
@@ -49,7 +53,9 @@ class RecordingChatModel(GenericFakeChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         self.received.append(list(messages))
-        if self.failure is not None and len(self.received) >= self.fail_from_call:
+        call = len(self.received)
+        last_failing = self.fail_until_call or call
+        if self.failure is not None and self.fail_from_call <= call <= last_failing:
             raise self.failure
         return super()._generate(messages, stop, run_manager, **kwargs)
 
