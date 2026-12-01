@@ -70,3 +70,25 @@ def test_extract_needs_at_least_one_attempt() -> None:
 
     with pytest.raises(ValueError, match="max_attempts must be at least 1"):
         agent.extract("Anything?", City, max_attempts=0)
+
+
+def test_extract_sees_the_summary_of_the_removed_turns() -> None:
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                "Hello.",
+                "The user lives in Douala.",  # the summary, at the start of turn 2
+                "Noted.",
+                '{"name": "Douala"}',
+            ]
+        )
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("I live in Douala.")
+    agent.chat("I like football.")
+
+    agent.extract("Which city does the user live in?", City)
+
+    system = model.received[3][0]
+    assert isinstance(system, SystemMessage)
+    assert "The user lives in Douala." in system.text
