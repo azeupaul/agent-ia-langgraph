@@ -1,5 +1,22 @@
-from agent_ia_langgraph.agent import Agent, Reply, TextChunk
+from langchain_core.messages import AIMessage, ToolCall
+from langchain_core.tools import tool
+
+from agent_ia_langgraph.agent import Agent, Reply, TextChunk, ToolDone, ToolRequested
 from tests.fakes import RecordingChatModel
+
+
+@tool
+def get_weather(city: str) -> str:
+    """Get the current weather in a city."""
+    if city == "Atlantis":
+        raise ValueError(f"Unknown city: {city}")
+    return f"Sunny in {city}"
+
+
+def ask_for_weather(city: str, call_id: str) -> AIMessage:
+    """A model reply that asks for get_weather, as Gemini would."""
+    call = ToolCall(name="get_weather", args={"city": city}, id=call_id)
+    return AIMessage(content="", tool_calls=[call])
 
 
 def test_chat_stream_yields_the_reply_piece_by_piece_then_the_whole_reply() -> None:
@@ -45,3 +62,30 @@ def test_a_stream_left_once_the_reply_is_given_keeps_the_turn() -> None:
         ("human", "Hi."),
         ("ai", "Hello there, friend."),
     ]
+
+
+def test_the_stream_shows_each_tool_call_and_its_result() -> None:
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                ask_for_weather("Douala", "call_1"),
+                ask_for_weather("Atlantis", "call_2"),
+                "Sunny in Douala, and Atlantis is unknown.",
+            ]
+        )
+    )
+    agent = Agent(model, tools=[get_weather])
+
+    events = list(agent.chat_stream("What is the weather in Douala and Atlantis?"))
+
+    trace = [e for e in events if isinstance(e, ToolRequested | ToolDone)]
+    assert trace[:3] == [
+        ToolRequested(name="get_weather", args={"city": "Douala"}),
+        ToolDone(name="get_weather", result="Sunny in Douala", failed=False),
+        ToolRequested(name="get_weather", args={"city": "Atlantis"}),
+    ]
+    error = trace[3]
+    assert isinstance(error, ToolDone)
+    assert error.failed
+    assert "Unknown city: Atlantis" in error.result
+    assert len(trace) == 4

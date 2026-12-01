@@ -1,6 +1,13 @@
 """Conversational agent built as a LangGraph graph."""
 
-from collections.abc import Callable, Collection, Generator, Iterable, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Sequence,
+)
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -60,6 +67,24 @@ class Reply:
 
 
 @dataclass(frozen=True)
+class ToolRequested:
+    """The model asks for a tool call, before it runs or waits for approval."""
+
+    name: str
+    args: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolDone:
+    """A tool call has run, or was declined."""
+
+    name: str
+    result: str
+    failed: bool
+    """Whether the tool raised an error or the user declined the call."""
+
+
+@dataclass(frozen=True)
 class ApprovalRequest:
     """Tool calls that wait for the user's approval before they run.
 
@@ -70,6 +95,10 @@ class ApprovalRequest:
 
     calls: list[ToolCall]
     """The calls to approve, each with its name, arguments and id."""
+
+
+Event = TextChunk | ToolRequested | ToolDone | Reply | ApprovalRequest
+"""Everything a turn's stream yields, in the order it happens."""
 
 
 class Agent:
@@ -225,9 +254,7 @@ class Agent:
         """
         return self._outcome(self.chat_stream(user_prompt))
 
-    def chat_stream(
-        self, user_prompt: str
-    ) -> Generator[TextChunk | Reply | ApprovalRequest]:
+    def chat_stream(self, user_prompt: str) -> Generator[Event]:
         """Send a user message and yield the reply as it is generated.
 
         Same as `chat`, but the reply comes in pieces.
@@ -266,9 +293,7 @@ class Agent:
         """
         return self._outcome(self.resume_stream(approved))
 
-    def resume_stream(
-        self, approved: Collection[str]
-    ) -> Generator[TextChunk | Reply | ApprovalRequest]:
+    def resume_stream(self, approved: Collection[str]) -> Generator[Event]:
         """Go on with a paused turn and yield the reply as it is generated.
 
         Same as `resume`, but the reply comes in pieces.
@@ -299,8 +324,32 @@ class Agent:
         self._cancel(self._before_turn)
 
     @staticmethod
+    def _trace(updates: dict[str, Any]) -> Iterator[ToolRequested | ToolDone]:
+        """Turn the updates of the graph's nodes into tool events.
+
+        Args:
+            updates: The updates of the nodes that just ran, by node name.
+
+        Yields:
+            A `ToolRequested` for each call the model asks for, and a
+            `ToolDone` for each result of the tool node.
+        """
+        for node, update in updates.items():
+            if node == "call_model":
+                for message in update["messages"]:
+                    for call in message.tool_calls:
+                        yield ToolRequested(name=call["name"], args=call["args"])
+            elif node == "tools":
+                for message in update["messages"]:
+                    yield ToolDone(
+                        name=message.name,
+                        result=message.text,
+                        failed=message.status == "error",
+                    )
+
+    @staticmethod
     def _outcome(
-        events: Iterable[TextChunk | Reply | ApprovalRequest],
+        events: Iterable[Event],
     ) -> str | ApprovalRequest:
         """Read a turn's events to the end and return how the turn ended.
 
@@ -313,14 +362,12 @@ class Agent:
         """
         outcome: Reply | ApprovalRequest | None = None
         for event in events:
-            if not isinstance(event, TextChunk):
+            if isinstance(event, Reply | ApprovalRequest):
                 outcome = event
         assert outcome is not None, "a turn always ends with a reply or a request"
         return outcome.text if isinstance(outcome, Reply) else outcome
 
-    def _stream(
-        self, graph_input: MessagesState | Command[Any]
-    ) -> Generator[TextChunk | Reply | ApprovalRequest]:
+    def _stream(self, graph_input: MessagesState | Command[Any]) -> Generator[Event]:
         """Run the graph and yield the turn's events as they come.
 
         Args:
@@ -337,12 +384,17 @@ class Agent:
         """
         try:
             for part in self._graph.stream(
-                graph_input, self._config, stream_mode=["messages"], version="v2"
+                graph_input,
+                self._config,
+                stream_mode=["messages", "updates"],
+                version="v2",
             ):
                 if part["type"] == "messages":
                     chunk, _metadata = part["data"]
                     if chunk.text:
                         yield TextChunk(text=chunk.text)
+                elif part["type"] == "updates":
+                    yield from self._trace(part["data"])
         except BaseException:
             self._cancel(self._before_turn)
             raise
