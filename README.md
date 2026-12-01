@@ -6,7 +6,7 @@ The goal is not only to use LangGraph, but to see, for each mechanism, what the 
 
 ## Status
 
-Step 5 is done: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call. The reply is printed as it is generated, and `/trace` shows the model calls, their tokens and the tool calls. Past a token threshold, the old turns are replaced by a summary, sent in the system prompt.
+Step 6 is done: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call. The reply is printed as it is generated, and `/trace` shows the model calls, their tokens and the tool calls. Past a token threshold, the old turns are replaced by a summary, sent in the system prompt. `/tasks` asks the model for the tasks of the conversation, as a validated Pydantic object.
 
 ## Without a framework → LangGraph
 
@@ -43,6 +43,9 @@ One row per mechanism, completed at each step.
 | Where the summary lives | Two messages in the history: the summary as a user message, and an acknowledgement from the model | A `summary` key in the graph state, joined to the system prompt on every call: no fake messages. `langchain-google-genai` keeps only the first `SystemMessage`, so the summary goes into it |
 | When to summarize | When the last prompt passed the threshold, fixed costs included: with a low threshold, it summarized on **every** turn | When the turns a summary can remove pass the threshold, counted locally with `count_tokens_approximately`. Neither the system prompt, the tools nor the summary count, so a summary is never needed again right after one |
 | A failed summary | Caught: the history stays as it is, and an observer event reports it | Caught with `Exception` in the node, so `Ctrl+C` still cancels the turn. The node reports it with `get_stream_writer()`, LangGraph's `custom` stream mode: a node can emit its own events |
+| Structured output | `response_mime_type="application/json"` and `response_json_schema=schema.model_json_schema()` in the request, then `model_validate_json` by hand: the SDK's `response.parsed` returns `None` silently on a bad reply | `model.with_structured_output(schema, method="json_schema", include_raw=True)`: the same Gemini mode, wrapped. It returns the raw reply, the parsed object, and the parsing error, so a bad reply is never silent |
+| A reply that breaks the schema's rules | A loop: the model gets its own reply and the validation problems, up to 3 attempts | The same loop, by hand: LangChain's `with_retry` only retries on exceptions, without telling the model what was wrong. The problems come from LangChain's `OutputParserException` |
+| Testing structured output | The fake Gemini client returns the scripted JSON | `RecordingChatModel.with_structured_output` mimics Gemini's `json_schema` mode with the same `PydanticOutputParser`. The inherited version asks for the schema as a **tool call**: the tests would have checked another path than Gemini's |
 | Asking the user before a tool runs | A `confirm` callback, called by `_run_tool` in the middle of the loop: the loop waits for the answer | `interrupt` in a `review_tool_calls` node: the graph **stops**, saves its state, and `chat` returns an `ApprovalRequest`. `resume` goes on with `Command(resume=approved_ids)`. The pause outlives the call, so it could last hours with a persistent checkpointer |
 | A resumed node | Nothing is replayed: the loop just goes on | LangGraph runs the interrupted node **again from its start**. With the question inside the tool, an approved note was written twice: the review node only asks, and a test checks that each call runs at most once |
 | Which tools need approval | `requires_confirmation=True` on the tool | `TOOLS_TO_CONFIRM` next to the tools, passed to `Agent(confirm_tools=...)`. A test checks that `write_note` is in it: forgetting it in `main` once let a note be written without asking |
@@ -84,8 +87,9 @@ Without tools, the agent builds a simpler graph, `START → call_model → END`,
 
 | File | Role |
 |---|---|
-| `agent.py` | `Agent`: builds the graph, and exposes `chat`, `resume`, `cancel`, `history` and `reset`. `ApprovalRequest`: the calls waiting for approval |
+| `agent.py` | `Agent`: builds the graph, and exposes `chat`, `resume`, `cancel`, `extract`, `history`, `summary` and `reset`. `ApprovalRequest`: the calls waiting for approval |
 | `tools.py` | The tools, `build_tools(notes_dir)`, which gives them to the agent, and `TOOLS_TO_CONFIRM` |
+| `tasks.py` | `Task` and `TaskList`, the schema of `/tasks`, ported as is from the framework-free project |
 | `cli.py` | `ChatCli`, the terminal chat loop, and `main`, which assembles the model, the tools, the agent and the chat |
 
 ### Tools
@@ -182,6 +186,30 @@ You: What can you tell me about my city?
 
 In a real run, the first model call went from 746 tokens in at the end of turn 3 to 634 at the start of turn 4, though the conversation had grown, and the model still knew the facts of the removed turns.
 
+### Structured output
+
+`Agent.extract()` asks the model a question about the conversation and gets the answer as a Pydantic object instead of free text, so that code can use it:
+
+```python
+task_list = agent.extract(TaskList.INSTRUCTION, TaskList)
+for task in task_list.tasks:
+    print(task.priority, task.title, task.due)
+```
+
+```
+You: This week I really must send the report before Friday, and call the plumber.
+You: Oh, and if I have time, buy light bulbs.
+You: /tasks
+Tasks (3):
+  [high]   Send the report (before Friday)
+  [medium] Call the plumber
+  [low]    Buy light bulbs
+```
+
+- The request is the summary, the conversation, then the instruction, with `EXTRACT_INSTRUCTION` instead of the chat's system prompt. It goes to the model without tools, outside the graph: it is a question about the conversation, not a turn of it, so nothing is saved.
+- `with_structured_output` sends the JSON Schema that Pydantic generates from the model. The field descriptions are part of it, so they are a prompt: "Use medium when the user gave no clue" is how the model picks a priority. A deadline stays in the user's words, since the model does not know today's date.
+- The schema constrains the shape of the JSON, not every Pydantic rule. When validation fails, the model gets its own reply and the problems, and tries again, up to `max_attempts` (3). Then `extract` raises `ExtractionError`.
+
 ### Commands
 
 | Command | Action |
@@ -189,6 +217,7 @@ In a real run, the first model call went from 746 tokens in at the end of turn 3
 | `/history` | Show the conversation, one line per message, with the tool calls the model asked for |
 | `/reset` | Start a new conversation |
 | `/trace` | Show or hide the model calls, their tokens and the tool calls |
+| `/tasks` | List the tasks mentioned in the conversation, the most urgent first |
 | `/quit`, `/exit`, `Ctrl+D` | Leave |
 | `Ctrl+C` | Cancel the current request or approval question, or leave at the prompt |
 
@@ -226,7 +255,7 @@ The checks are `ruff format`, `ruff check`, `mypy` in strict mode and `pytest`. 
 
 The code is a package in `src/agent_ia_langgraph/`, installed in editable mode by `uv sync`, so the tests import it like any other package.
 
-The tests never call Gemini. They go through the real graph and checkpointer, and replace only the chat model, the one external boundary, with `RecordingChatModel` (`tests/fakes.py`). It replays scripted replies, streams them word by word with their tool calls and token counts, records what the agent sends, and can fail like an API error or a `Ctrl+C`.
+The tests never call Gemini. They go through the real graph and checkpointer, and replace only the chat model, the one external boundary, with `RecordingChatModel` (`tests/fakes.py`). It replays scripted replies, streams them word by word with their tool calls and token counts, records what the agent sends, can fail like an API error or a `Ctrl+C`, on one call or from one on, and answers `with_structured_output` like Gemini's JSON mode.
 
 ## Roadmap
 
@@ -238,7 +267,7 @@ Each step maps a mechanism written by hand in the framework-free project to its 
 - [x] 3. Human in the loop: confirm `write_note` by interrupting the graph and resuming it
 - [x] 4. Streaming and tracing
 - [x] 5. Context management: trimming and summarizing messages
-- [ ] 6. Structured output with Pydantic
+- [x] 6. Structured output with Pydantic
 - [ ] 7. Planning with replanning (plan-and-execute)
 - [ ] Beyond the framework-free project
   - [ ] Evaluation: a question set, LLM as a judge, before/after comparisons
@@ -259,6 +288,7 @@ Some known limitations of the framework-free project were left on purpose, to be
 - The trace does not show how long a tool took. LangGraph's `tasks` stream mode would give it.
 - `MAX_HISTORY_TOKENS` counts tokens approximately: it is a budget, not an exact limit. Below the size of one turn, the oldest turn is summarized at the start of nearly every turn, which is the point of such a threshold.
 - A summary loses details: it keeps what the model judges useful.
+- The trace does not show an extraction or its invalid replies: `extract` runs outside the graph and its stream.
 - The system prompt asks to use tools for "information you do not have": in a real run, the model called `get_current_time` after "I live in Bafoussam". The prompt could be tightened.
 - Cancelling a turn removes its messages, not what its tools did: a note approved before a failure stays on disk, and the model does not know about it.
 - The framework-free project saw the model ask again for a declined call. With Gemini 3 and the same refusal message, a first trial did not show it, but a model is not deterministic: it is not proven gone.
