@@ -3,9 +3,9 @@
 import os
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
-from langchain_core.messages import ToolCall
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from agent_ia_langgraph.agent import (
@@ -13,8 +13,11 @@ from agent_ia_langgraph.agent import (
     Agent,
     ApprovalRequest,
     Event,
+    ModelCalled,
     Reply,
     TextChunk,
+    ToolDone,
+    ToolRequested,
 )
 from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
@@ -33,10 +36,10 @@ def shorten(text: str, max_length: int = MAX_DISPLAY_LENGTH) -> str:
     return text
 
 
-def format_call(call: ToolCall) -> str:
+def format_call(name: str, args: dict[str, Any]) -> str:
     """Return a tool call as the user reads it, such as write_note(title='A')."""
-    args = ", ".join(f"{name}={value!r}" for name, value in call["args"].items())
-    return f"{call['name']}({shorten(args)})"
+    arguments = ", ".join(f"{key}={value!r}" for key, value in args.items())
+    return f"{name}({shorten(arguments)})"
 
 
 class ChatCli:
@@ -56,7 +59,9 @@ class ChatCli:
         self._commands: dict[str, Callable[[], None]] = {
             "/history": self._show_history,
             "/reset": self._reset,
+            "/trace": self._toggle_trace,
         }
+        self._tracing = False
 
     def run(self) -> None:
         """Chat until the user leaves.
@@ -71,6 +76,7 @@ class ChatCli:
         print("Available Commands:")
         print(" - /history to view the conversation history")
         print(" - /reset to start a new conversation")
+        print(" - /trace to show or hide what the agent does")
         print(" - /quit or /exit to end the session")
         print("Type your message and press Enter to send it.\n")
 
@@ -138,6 +144,11 @@ class ChatCli:
                     if writing:
                         print()
                     return event
+                elif self._tracing:
+                    if writing:
+                        print()
+                        writing = False
+                    print(self._describe(event))
         finally:
             events.close()
         raise RuntimeError("The stream ended without a reply")
@@ -153,7 +164,10 @@ class ChatCli:
         """
         approved = set()
         for call in request.calls:
-            print(f"[approval] The model wants to run {format_call(call)}")
+            print(
+                "[approval] The model wants to run "
+                f"{format_call(call['name'], call['args'])}"
+            )
             answer = input("Allow it? [y/N] ").strip().lower()
             if answer in {"y", "yes"} and call["id"] is not None:
                 approved.add(call["id"])
@@ -166,6 +180,24 @@ class ChatCli:
         """
         self._agent.reset()
         print("[conversation reset]")
+
+    def _toggle_trace(self) -> None:
+        """Show or hide the model calls and tool calls during a reply."""
+        self._tracing = not self._tracing
+        print(f"[trace {'on' if self._tracing else 'off'}]")
+
+    @staticmethod
+    def _describe(event: ModelCalled | ToolRequested | ToolDone) -> str:
+        """Return a trace line for an event of the agent."""
+        if isinstance(event, ModelCalled):
+            return (
+                f"    <-- model call #{event.number}: "
+                f"{event.input_tokens} tokens in, {event.output_tokens} out"
+            )
+        if isinstance(event, ToolRequested):
+            return f"    --> {format_call(event.name, event.args)}"
+        status = "error" if event.failed else "ok"
+        return f"    <-- {event.name} {status}: {shorten(event.result)}"
 
     def _show_history(self) -> None:
         """Display the entire conversation, with the oldest messages first.
