@@ -171,3 +171,36 @@ def test_the_stream_reports_a_failed_summary() -> None:
     events = list(agent.chat_stream("I live in Douala."))
 
     assert SummaryFailed(error="Summary unavailable") in events
+
+
+def test_the_summary_can_be_read_with_the_history() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Hello Paul.", "Paul introduced himself.", "Nice city."])
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+    assert agent.summary == ""
+
+    agent.chat("I live in Douala.")
+
+    assert agent.summary == "Paul introduced himself."
+
+
+@pytest.mark.parametrize(
+    ("max_history_tokens", "keep_recent_turns", "message"),
+    [
+        (0, 2, "max_history_tokens must be at least 1"),
+        (1000, 0, "keep_recent_turns must be at least 1"),
+    ],
+)
+def test_the_summary_settings_must_make_sense(
+    max_history_tokens: int, keep_recent_turns: int, message: str
+) -> None:
+    model = RecordingChatModel(messages=iter([]))
+
+    with pytest.raises(ValueError, match=message):
+        Agent(
+            model,
+            max_history_tokens=max_history_tokens,
+            keep_recent_turns=keep_recent_turns,
+        )

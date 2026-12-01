@@ -200,7 +200,19 @@ class Agent:
                 system prompt. None never summarizes.
             keep_recent_turns: The most recent turns kept as they are when the
                 conversation is summarized.
+
+        Raises:
+            ValueError: If max_history_tokens, when given, or keep_recent_turns
+                is less than 1.
         """
+        if max_history_tokens is not None and max_history_tokens < 1:
+            raise ValueError(
+                f"max_history_tokens must be at least 1, got {max_history_tokens}"
+            )
+        if keep_recent_turns < 1:
+            raise ValueError(
+                f"keep_recent_turns must be at least 1, got {keep_recent_turns}"
+            )
         self._model: Runnable[LanguageModelInput, BaseMessage] = (
             model.bind_tools(tools) if tools else model
         )
@@ -557,6 +569,17 @@ class Agent:
         snapshot = self._graph.get_state(self._config)
 
         return list(snapshot.values.get("messages", []))
+
+    @property
+    def summary(self) -> str:
+        """The summary of the turns removed from the conversation, or "" if none.
+
+        It is not part of `history`: it is sent to the model in the system
+        prompt.
+        """
+        snapshot = self._graph.get_state(self._config)
+
+        return str(snapshot.values.get("summary", ""))
 
     def reset(self) -> None:
         """Start a new conversation.

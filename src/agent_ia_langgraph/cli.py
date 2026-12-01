@@ -218,13 +218,18 @@ class ChatCli:
     def _show_history(self) -> None:
         """Display the entire conversation, with the oldest messages first.
 
-        The system prompt is not displayed, long messages are truncated, and a
-        tool request shows the calls it asks for.
+        The summary of the removed turns comes first, if any. The system prompt
+        is not displayed, long messages are truncated, and a tool request shows
+        the calls it asks for.
         """
         messages = self._agent.history
-        if not messages:
+        summary = self._agent.summary
+        if not messages and not summary:
             print("[no conversation history]")
             return
+
+        if summary:
+            print(f"[summary] {shorten(summary)}")
 
         for message in messages:
             if isinstance(message, AIMessage) and message.tool_calls:
@@ -245,17 +250,21 @@ def main() -> None:
     key stops the program with a config error; an invalid key only fails
     at the first request. Notes written by the model go to the notes folder,
     each after the user's approval.
+    MAX_HISTORY_TOKENS (optional) turns on the summary of the old turns
+    past that many tokens.
     """
     load_dotenv()
+    max_history_tokens = os.getenv("MAX_HISTORY_TOKENS")
     try:
         model = ChatGoogleGenerativeAI(model=os.getenv("GEMINI_MODEL", DEFAULT_MODEL))
+        agent = Agent(
+            model,
+            tools=build_tools(NOTES_DIR),
+            confirm_tools=TOOLS_TO_CONFIRM,
+            system_prompt=DEFAULT_SYSTEM_PROMPT,
+            max_history_tokens=int(max_history_tokens) if max_history_tokens else None,
+        )
     except ValueError as error:
         raise SystemExit(f"[config error] {error}") from error
 
-    agent = Agent(
-        model,
-        tools=build_tools(NOTES_DIR),
-        confirm_tools=TOOLS_TO_CONFIRM,
-        system_prompt=DEFAULT_SYSTEM_PROMPT,
-    )
     ChatCli(agent).run()
