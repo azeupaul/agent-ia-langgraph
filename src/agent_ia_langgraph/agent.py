@@ -141,6 +141,10 @@ class SummaryFailed:
     error: str
 
 
+class ExtractionError(Exception):
+    """The model gave no valid answer within the allowed attempts."""
+
+
 @dataclass(frozen=True)
 class ApprovalRequest:
     """Tool calls that wait for the user's approval before they run.
@@ -569,7 +573,9 @@ class Agent:
             return
         yield Reply(text=snapshot.values["messages"][-1].text)
 
-    def extract[T: BaseModel](self, instruction: str, schema: type[T]) -> T:
+    def extract[T: BaseModel](
+        self, instruction: str, schema: type[T], *, max_attempts: int = 3
+    ) -> T:
         """Ask a question about the conversation and get the answer as an object.
 
         The model sees the summary and the conversation, then the instruction,
@@ -579,10 +585,18 @@ class Agent:
         Args:
             instruction: What to extract, such as "List the tasks I mentioned".
             schema: The Pydantic model the answer must follow.
+            max_attempts: The most requests, the first one included.
 
         Returns:
             The answer, as an instance of the schema.
+
+        Raises:
+            ValueError: If max_attempts is less than 1.
+            ExtractionError: If the answer is still invalid after max_attempts
+                requests.
         """
+        if max_attempts < 1:
+            raise ValueError(f"max_attempts must be at least 1, got {max_attempts}")
         sections = [EXTRACT_INSTRUCTION]
         if self.summary:
             sections.append(SUMMARY_PREFIX + self.summary)
@@ -594,11 +608,25 @@ class Agent:
         structured = self._model_without_tools.with_structured_output(
             schema, method="json_schema", include_raw=True
         )
-        result = structured.invoke(request)
-        assert isinstance(result, dict)
-        parsed = result["parsed"]
-        assert isinstance(parsed, schema)
-        return parsed
+        for _ in range(max_attempts):
+            result = structured.invoke(request)
+            assert isinstance(result, dict)
+            if result["parsing_error"] is None:
+                parsed: T = result["parsed"]
+                return parsed
+            problems = str(result["parsing_error"])
+            # Show the model its own answer and what is wrong with it.
+            request += [
+                result["raw"],
+                HumanMessage(
+                    "Your answer does not follow the schema:\n"
+                    f"{problems}\n"
+                    "Answer again with the corrected JSON only."
+                ),
+            ]
+        raise ExtractionError(
+            f"No valid answer within {max_attempts} attempt(s):\n{problems}"
+        )
 
     @property
     def history(self) -> list[BaseMessage]:

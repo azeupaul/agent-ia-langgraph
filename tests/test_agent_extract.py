@@ -1,7 +1,8 @@
+import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from agent_ia_langgraph.agent import Agent
+from agent_ia_langgraph.agent import Agent, ExtractionError
 from tests.fakes import RecordingChatModel
 
 
@@ -32,3 +33,40 @@ def test_extract_returns_what_the_conversation_says_as_a_pydantic_object() -> No
     assert isinstance(messages[-1], HumanMessage)
     # It is not a turn of the conversation.
     assert len(agent.history) == 2
+
+
+def test_an_invalid_answer_goes_back_to_the_model_with_its_problems() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Nice city.", '{"name": ""}', '{"name": "Douala"}'])
+    )
+    agent = Agent(model)
+    agent.chat("I live in Douala.")
+
+    city = agent.extract("Which city does the user live in?", City)
+
+    assert city == City(name="Douala")
+    # The second attempt shows the model its own answer, then what is wrong.
+    *_, answer, problems = model.received[2]
+    assert (answer.type, answer.text) == ("ai", '{"name": ""}')
+    assert problems.type == "human"
+    assert "at least 1 character" in problems.text
+
+
+def test_extract_gives_up_after_max_attempts() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Nice city.", '{"name": ""}', '{"name": ""}', "unused"])
+    )
+    agent = Agent(model)
+    agent.chat("I live in Douala.")
+
+    with pytest.raises(ExtractionError, match="within 2 attempt"):
+        agent.extract("Which city does the user live in?", City, max_attempts=2)
+
+    assert len(model.received) == 3  # the chat turn, then 2 attempts
+
+
+def test_extract_needs_at_least_one_attempt() -> None:
+    agent = Agent(RecordingChatModel(messages=iter([])))
+
+    with pytest.raises(ValueError, match="max_attempts must be at least 1"):
+        agent.extract("Anything?", City, max_attempts=0)
