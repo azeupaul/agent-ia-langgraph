@@ -412,8 +412,10 @@ class Agent:
                 version="v2",
             ):
                 if part["type"] == "messages":
-                    chunk, _metadata = part["data"]
-                    if chunk.text:
+                    chunk, metadata = part["data"]
+                    # Every node's messages come here, the tool results too:
+                    # only the answering model's text is the reply.
+                    if metadata["langgraph_node"] == "call_model" and chunk.text:
                         yield TextChunk(text=chunk.text)
                 elif part["type"] == "updates":
                     yield from self._trace(part["data"], numbers)

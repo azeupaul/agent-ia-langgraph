@@ -125,3 +125,16 @@ def test_the_stream_reports_each_model_call_with_its_tokens() -> None:
         ModelCalled(number=1, input_tokens=10, output_tokens=5),
         ModelCalled(number=2, input_tokens=30, output_tokens=4),
     ]
+
+
+def test_the_text_of_the_stream_is_only_the_models() -> None:
+    model = RecordingChatModel(
+        messages=iter([ask_for_weather("Douala", "call_1"), "It is sunny."])
+    )
+    agent = Agent(model, tools=[get_weather])
+
+    events = list(agent.chat_stream("What is the weather in Douala?"))
+
+    # The tool's result is a message of the graph too, but not the model's text.
+    text = "".join(event.text for event in events if isinstance(event, TextChunk))
+    assert text == "It is sunny."
