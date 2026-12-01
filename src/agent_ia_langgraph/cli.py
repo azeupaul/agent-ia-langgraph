@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
+from langchain_core.messages import AIMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from agent_ia_langgraph.agent import (
@@ -202,7 +203,8 @@ class ChatCli:
     def _show_history(self) -> None:
         """Display the entire conversation, with the oldest messages first.
 
-        The system prompt is not displayed, and long messages are truncated.
+        The system prompt is not displayed, long messages are truncated, and a
+        tool request shows the calls it asks for.
         """
         messages = self._agent.history
         if not messages:
@@ -210,7 +212,14 @@ class ChatCli:
             return
 
         for message in messages:
-            print(f"[{message.type}] {shorten(message.text)}")
+            if isinstance(message, AIMessage) and message.tool_calls:
+                calls = ", ".join(
+                    format_call(call["name"], call["args"])
+                    for call in message.tool_calls
+                )
+                print(f"[ai] → {calls}")
+            else:
+                print(f"[{message.type}] {shorten(message.text)}")
 
 
 def main() -> None:
