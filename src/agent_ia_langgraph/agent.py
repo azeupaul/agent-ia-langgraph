@@ -18,7 +18,6 @@ from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
-    RemoveMessage,
     SystemMessage,
     ToolCall,
     ToolMessage,
@@ -281,7 +280,9 @@ class Agent:
             BaseException: Any error from the model, or an interruption such as
                 Ctrl+C, is raised again once the turn is cancelled.
         """
-        self._before_turn: set[str | None] = {message.id for message in self.history}
+        self._before_turn: RunnableConfig | None = self._graph.get_state(
+            self._config
+        ).config
         return self._stream({"messages": [HumanMessage(user_prompt)]})
 
     def resume(self, approved: Collection[str]) -> str | ApprovalRequest:
@@ -332,7 +333,7 @@ class Agent:
         """
         if not self._graph.get_state(self._config).interrupts:
             return
-        self._cancel(self._before_turn)
+        self._cancel()
 
     @staticmethod
     def _trace(
@@ -420,7 +421,7 @@ class Agent:
                 elif part["type"] == "updates":
                     yield from self._trace(part["data"], numbers)
         except BaseException:
-            self._cancel(self._before_turn)
+            self._cancel()
             raise
 
         snapshot = self._graph.get_state(self._config)
@@ -446,7 +447,7 @@ class Agent:
         The next turns use a new thread id. The previous conversation is not
         deleted: it stays in the checkpointer, but the agent no longer reads it.
         """
-        self._before_turn = set()
+        self._before_turn = None
         self._config: RunnableConfig = {
             "configurable": {"thread_id": str(uuid4())},
             # LangGraph counts graph steps, not model calls: each model call
@@ -456,29 +457,17 @@ class Agent:
             "recursion_limit": 3 * self._max_iterations - 1,
         }
 
-    def _cancel(self, before: set[str | None]) -> None:
-        """Remove every message a failed turn added to the conversation.
+    def _cancel(self) -> None:
+        """Bring the conversation back to where it was before the turn.
 
-        LangGraph saves each step in a checkpoint, so a failed turn leaves its
-        messages behind: the user message, and any tool requests and results.
-        The messages to remove are those whose ids were not there before the
-        turn, so only messages that exist are removed. The removal goes through
-        the `add_messages` reducer.
-
-        Args:
-            before: The ids of the messages before the turn.
+        LangGraph keeps every checkpoint of a thread, so the agent goes back to
+        the one saved before the turn: a new checkpoint takes its values, the
+        messages and the rest of the state. What the turn added, removed or
+        left pending is gone. Before the first turn there is no checkpoint to
+        go back to, and a new thread is just as empty.
         """
-        # A stream closed during a step leaves that step's writes pending:
-        # get_state shows them, but update_state would not find them. An empty
-        # update drops them, so that history only shows saved messages.
-        self._graph.update_state(self._config, None)
-        added = {
-            message.id
-            for message in self.history
-            if message.id is not None and message.id not in before
-        }
-        if added:
-            self._graph.update_state(
-                self._config,
-                {"messages": [RemoveMessage(id=message_id) for message_id in added]},
-            )
+        before = self._before_turn
+        if before is None or "checkpoint_id" not in before["configurable"]:
+            self.reset()
+            return
+        self._graph.update_state(before, None)
