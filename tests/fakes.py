@@ -1,13 +1,16 @@
 """Test doubles for the chat model, the only external boundary of the agent."""
 
-from collections.abc import Callable, Sequence
+import json
+import re
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, override
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.messages.tool import tool_call_chunk
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from pydantic import Field
@@ -49,6 +52,43 @@ class RecordingChatModel(GenericFakeChatModel):
         if self.failure is not None and len(self.received) >= self.fail_from_call:
             raise self.failure
         return super()._generate(messages, stop, run_manager, **kwargs)
+
+    @override
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        # GenericFakeChatModel streams only text replies: it rejects a list of
+        # content blocks, as Gemini 3 sends, and drops tool calls. This streams
+        # the text word by word, then the tool calls, like Gemini.
+        reply = self._generate(messages, stop, run_manager, **kwargs)
+        message = reply.generations[0].message
+        if isinstance(message.content, str):
+            pieces: list[str | list[str | dict[str, Any]]] = [
+                piece for piece in re.split(r"(\s)", message.content) if piece
+            ]
+        else:
+            pieces = [message.content]
+        calls = message.tool_calls if isinstance(message, AIMessage) else []
+        chunks = [AIMessageChunk(content=piece, id=message.id) for piece in pieces]
+        if calls or not chunks:
+            tool_chunks = [
+                tool_call_chunk(
+                    name=call["name"],
+                    args=json.dumps(call["args"]),
+                    id=call["id"],
+                    index=index,
+                )
+                for index, call in enumerate(calls)
+            ]
+            chunks.append(
+                AIMessageChunk(content="", id=message.id, tool_call_chunks=tool_chunks)
+            )
+        for chunk in chunks:
+            yield ChatGenerationChunk(message=chunk)
 
     @override
     def bind_tools(

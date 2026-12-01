@@ -1,6 +1,6 @@
 """Conversational agent built as a LangGraph graph."""
 
-from collections.abc import Callable, Collection, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -223,9 +223,7 @@ class Agent:
                 Ctrl+C, is raised again once the turn is cancelled: the
                 conversation is left as it was.
         """
-        self._before_turn: set[str | None] = {message.id for message in self.history}
-
-        return self._run({"messages": [HumanMessage(user_prompt)]})
+        return self._outcome(self.chat_stream(user_prompt))
 
     def chat_stream(
         self, user_prompt: str
@@ -245,7 +243,7 @@ class Agent:
             BaseException: Any error from the model, or an interruption such as
                 Ctrl+C, is raised again once the turn is cancelled.
         """
-        self._before_turn = {message.id for message in self.history}
+        self._before_turn: set[str | None] = {message.id for message in self.history}
         return self._stream({"messages": [HumanMessage(user_prompt)]})
 
     def resume(self, approved: Collection[str]) -> str | ApprovalRequest:
@@ -266,7 +264,28 @@ class Agent:
             BaseException: Any error from the model, or an interruption such as
                 Ctrl+C, is raised again once the whole turn is cancelled.
         """
-        return self._run(Command(resume=list(approved)))
+        return self._outcome(self.resume_stream(approved))
+
+    def resume_stream(
+        self, approved: Collection[str]
+    ) -> Generator[TextChunk | Reply | ApprovalRequest]:
+        """Go on with a paused turn and yield the reply as it is generated.
+
+        Same as `resume`, but the reply comes in pieces.
+
+        Args:
+            approved: The ids of the calls the user approved, taken from the
+                `ApprovalRequest`.
+
+        Yields:
+            The pieces of the reply, then the whole `Reply`, or a new
+            `ApprovalRequest` if the model asks for another tool to confirm.
+
+        Raises:
+            BaseException: Any error from the model, or an interruption such as
+                Ctrl+C, is raised again once the whole turn is cancelled.
+        """
+        return self._stream(Command(resume=list(approved)))
 
     def cancel(self) -> None:
         """Drop a turn paused by an `ApprovalRequest`.
@@ -279,31 +298,25 @@ class Agent:
             return
         self._cancel(self._before_turn)
 
-    def _run(self, graph_input: MessagesState | Command[Any]) -> str | ApprovalRequest:
-        """Run the graph until the turn ends or pauses.
+    @staticmethod
+    def _outcome(
+        events: Iterable[TextChunk | Reply | ApprovalRequest],
+    ) -> str | ApprovalRequest:
+        """Read a turn's events to the end and return how the turn ended.
 
         Args:
-            graph_input: The new user message, or the `Command` that resumes
-                a paused turn.
+            events: The events of a turn, which always end with a `Reply` or
+                an `ApprovalRequest`.
 
         Returns:
-            The text of the reply, or an `ApprovalRequest` if the turn pauses.
-
-        Raises:
-            BaseException: Any error is raised again once the whole turn is
-                cancelled.
+            The text of the reply, or the `ApprovalRequest` of a paused turn.
         """
-        try:
-            result = self._graph.invoke(graph_input, self._config)
-        except BaseException:
-            self._cancel(self._before_turn)
-            raise
-
-        if "__interrupt__" in result:
-            return ApprovalRequest(calls=result["__interrupt__"][0].value)
-        reply: BaseMessage = result["messages"][-1]
-
-        return reply.text
+        outcome: Reply | ApprovalRequest | None = None
+        for event in events:
+            if not isinstance(event, TextChunk):
+                outcome = event
+        assert outcome is not None, "a turn always ends with a reply or a request"
+        return outcome.text if isinstance(outcome, Reply) else outcome
 
     def _stream(
         self, graph_input: MessagesState | Command[Any]
