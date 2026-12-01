@@ -1,3 +1,4 @@
+import pytest
 from langchain_core.messages import SystemMessage
 
 from agent_ia_langgraph.agent import Agent
@@ -39,4 +40,66 @@ def test_old_turns_are_replaced_by_a_summary_sent_in_the_system_prompt() -> None
     assert [(message.type, message.text) for message in agent.history] == [
         ("human", "I live in Douala."),
         ("ai", "Nice city."),
+    ]
+
+
+def test_below_the_threshold_the_conversation_is_kept_whole() -> None:
+    model = RecordingChatModel(messages=iter(["Hello Paul.", "Nice city."]))
+    agent = Agent(model, max_history_tokens=1000, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+
+    agent.chat("I live in Douala.")
+
+    assert len(model.received) == 2  # no summary request
+    assert [message.text for message in agent.history] == [
+        "Hi, I am Paul.",
+        "Hello Paul.",
+        "I live in Douala.",
+        "Nice city.",
+    ]
+
+
+def test_a_new_summary_takes_in_the_previous_one() -> None:
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                "Hello Paul.",
+                "Paul introduced himself.",  # summary 1, at the start of turn 2
+                "Nice city.",
+                "Paul lives in Douala.",  # summary 2, at the start of turn 3
+                "Noted.",
+            ]
+        )
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+    agent.chat("I live in Douala.")
+
+    agent.chat("I like football.")
+
+    second_request = model.received[3][-1].text
+    assert "Paul introduced himself." in second_request
+    assert "I live in Douala." in second_request
+    system = model.received[4][0]
+    assert isinstance(system, SystemMessage)
+    assert "Paul lives in Douala." in system.text
+    assert "Paul introduced himself." not in system.text
+
+
+def test_a_cancelled_turn_brings_back_the_turns_its_summary_removed() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Hello Paul.", "Paul introduced himself."]),
+        failure=RuntimeError("API unavailable"),
+        fail_from_call=3,
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+
+    # The summary removes turn 1, then the answer fails.
+    with pytest.raises(RuntimeError, match="API unavailable"):
+        agent.chat("I live in Douala.")
+
+    assert [message.text for message in agent.history] == [
+        "Hi, I am Paul.",
+        "Hello Paul.",
     ]
