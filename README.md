@@ -6,7 +6,7 @@ The goal is not only to use LangGraph, but to see, for each mechanism, what the 
 
 ## Status
 
-Step 3 is done: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call.
+Step 4 is done: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call. The reply is printed as it is generated, and `/trace` shows the model calls, their tokens and the tool calls.
 
 ## Without a framework → LangGraph
 
@@ -23,7 +23,7 @@ One row per mechanism, completed at each step.
 | Reading the history | A list of `Content` with parts. Displaying it joined the streamed text pieces and skipped the parts that only carried a thought signature | `graph.get_state(config).values["messages"]`. `message.text` joins the text blocks, so the display needs no special handling |
 | Reset | `self._history = []`: the conversation is deleted | A new `thread_id`: the previous conversation stays in the checkpointer, unread |
 | Retries | None: an API error fails the turn at once | `ChatGoogleGenerativeAI` makes up to 6 attempts by default (`max_retries=6`, where 1 means no retry) before raising |
-| Test double | A fake Gemini client that replays scripted streams | `RecordingChatModel`, a `GenericFakeChatModel` that also records the messages of each call, and accepts tools |
+| Test double | A fake Gemini client that replays scripted streams | `RecordingChatModel`, a `GenericFakeChatModel` that also records the messages of each call, accepts tools, and streams like Gemini: the base class rejects a list of content blocks and drops tool calls when it streams |
 | Declaring a tool | A home-made `@tool` decorator, with its own docstring parser and JSON schema builder | `@tool(parse_docstring=True)` from `langchain-core`: the text before `Args:` describes the tool, each `Args:` line describes a parameter. Without `parse_docstring`, the parameters get no description at all, and a test checks that none is missing |
 | Telling the model about the tools | `ToolRegistry.declarations`, a list of `FunctionDeclaration` in the request config | `model.bind_tools(tools)`, which returns a new runnable that sends them with every call |
 | Running a requested tool | `Agent._run_tool`, which finds the tool in the `ToolRegistry` and calls it | `ToolNode`, a ready-made node that runs the calls of the last `AIMessage` and returns one `ToolMessage` per call |
@@ -32,6 +32,13 @@ One row per mechanism, completed at each step.
 | A failing tool | `_run_tool` never raises: the error goes back to the model as `{"error": ...}` | `ToolNode(..., handle_tool_errors=True)`: the error goes back as a `ToolMessage` with `status="error"`. **By default, `ToolNode` only reports invalid arguments, and raises any other error**, which would end the turn |
 | Too many model calls | `max_iterations` counts the model calls, then a `RuntimeError` | `recursion_limit` counts graph steps, not model calls. Each model call takes three steps (model, review, tools) and the last one only the first, so n calls take 3n - 2 steps and `recursion_limit = 3 * max_iterations - 1`. Past it, LangGraph raises `GraphRecursionError`, and `chat` cancels the turn. Adding a node changed the formula: two tests caught it. The default limit is high enough to let a looping model run for a long while |
 | Thought signatures | The model's parts are kept exactly as they are, so that Gemini 3 finds its signatures on the next call | Nothing to do: `langchain-google-genai` keeps them in the `AIMessage` and sends them back |
+| Streaming the reply | `chat_stream`, a generator over `generate_content_stream`, which yields the text parts and rebuilds the whole reply for the history | `graph.stream(..., stream_mode="messages")`: LangGraph catches the model's tokens through its callbacks, even though the node calls `invoke`. The node does not change |
+| What gets streamed | Only the model's text: the agent controls the call | **Every node's messages**, tool results included. The agent keeps the chunks whose `langgraph_node` metadata is `call_model`: a test checks it, after the chat printed a tool result as the model's reply |
+| Tracing | `AgentObserver`, an interface with one callback per event (`on_tool_call`, `on_usage`...), and a `ConsoleTracer` that prints them | `stream_mode="updates"` gives each node's update as it ends. The agent turns them into events (`ModelCalled`, `ToolRequested`, `ToolDone`) in the **same stream** as the text: one generator replaces the observer |
+| Token usage | Read from the response's `usage_metadata` and sent to `on_usage` | `AIMessage.usage_metadata`, filled by `langchain-google-genai`, in a `ModelCalled` event |
+| `Ctrl+C` while the reply is printed | The generator stops in the SDK's stream, and the turn is never committed | The chat closes the stream: `GeneratorExit` reaches the agent's generator, which cancels the turn. The model's reply may already be a **pending write**, shown by `get_state` but not saved: an empty `update_state` drops it before the removal |
+| One path to the graph | — | `chat` and `resume` read the stream to its end: `invoke` is no longer used, so the two cannot drift apart |
+| Hosted tracing | — | LangSmith, the LangChain tracing service, traces every run once its environment variables are set. It sends the conversations to an external service, so this project does not turn it on |
 | Asking the user before a tool runs | A `confirm` callback, called by `_run_tool` in the middle of the loop: the loop waits for the answer | `interrupt` in a `review_tool_calls` node: the graph **stops**, saves its state, and `chat` returns an `ApprovalRequest`. `resume` goes on with `Command(resume=approved_ids)`. The pause outlives the call, so it could last hours with a persistent checkpointer |
 | A resumed node | Nothing is replayed: the loop just goes on | LangGraph runs the interrupted node **again from its start**. With the question inside the tool, an approved note was written twice: the review node only asks, and a test checks that each call runs at most once |
 | Which tools need approval | `requires_confirmation=True` on the tool | `TOOLS_TO_CONFIRM` next to the tools, passed to `Agent(confirm_tools=...)`. A test checks that `write_note` is in it: forgetting it in `main` once let a note be written without asking |
@@ -121,12 +128,40 @@ If a model call fails, the model calls too many tools in a row (`GraphRecursionE
 
 LangGraph keeps the input on purpose: it can retry the unfinished node with `graph.invoke(None, config)`. A chat would rather cancel the turn and let the user type again; long tasks, such as plans, may prefer to resume.
 
+### Streaming and tracing
+
+`chat_stream` and `resume_stream` run the graph with `stream_mode=["messages", "updates"]` and yield the turn's events, in the order they happen:
+
+| Event | When |
+|---|---|
+| `TextChunk` | A piece of the model's reply, as it is generated |
+| `ModelCalled` | A model call has ended: its number in the stream and its tokens |
+| `ToolRequested` | The model asks for a tool call |
+| `ToolDone` | A tool call has run, failed, or was declined |
+| `Reply` or `ApprovalRequest` | The turn ends, or pauses for approval: always the last event |
+
+```
+You: /trace
+[trace on]
+You: What time is it in Tokyo?
+    <-- model call #1: 599 tokens in, 20 out
+    --> get_current_time(timezone='Asia/Tokyo')
+    <-- get_current_time ok: 2026-12-01T23:49:33.365049+09:00
+AI: It is 23:49 in Tokyo.
+    <-- model call #2: 666 tokens in, 12 out
+```
+
+The agent yields every event, and the chat chooses what to print: the text always, the rest with `/trace`. The trace also shows the cost of memory: the second call sends the whole conversation again, tool request and result included.
+
+Closing the stream before its end cancels the turn, so the chat closes it in a `finally`, even on `Ctrl+C`. The last events are yielded outside the agent's `try`: closing the stream once the reply is given keeps the turn.
+
 ### Commands
 
 | Command | Action |
 |---|---|
-| `/history` | Show the conversation, one line per message |
+| `/history` | Show the conversation, one line per message, with the tool calls the model asked for |
 | `/reset` | Start a new conversation |
+| `/trace` | Show or hide the model calls, their tokens and the tool calls |
 | `/quit`, `/exit`, `Ctrl+D` | Leave |
 | `Ctrl+C` | Cancel the current request or approval question, or leave at the prompt |
 
@@ -163,7 +198,7 @@ The checks are `ruff format`, `ruff check`, `mypy` in strict mode and `pytest`. 
 
 The code is a package in `src/agent_ia_langgraph/`, installed in editable mode by `uv sync`, so the tests import it like any other package.
 
-The tests never call Gemini. They go through the real graph and checkpointer, and replace only the chat model, the one external boundary, with `RecordingChatModel` (`tests/fakes.py`). It replays scripted replies, records what the agent sends, and can fail like an API error or a `Ctrl+C`.
+The tests never call Gemini. They go through the real graph and checkpointer, and replace only the chat model, the one external boundary, with `RecordingChatModel` (`tests/fakes.py`). It replays scripted replies, streams them word by word with their tool calls and token counts, records what the agent sends, and can fail like an API error or a `Ctrl+C`.
 
 ## Roadmap
 
@@ -173,7 +208,7 @@ Each step maps a mechanism written by hand in the framework-free project to its 
 - [x] 1. Minimal graph: message state, a model node, an in-memory checkpointer and a thread
 - [x] 2. Tools: LangChain tools, a tool node and a conditional edge, recursion limit
 - [x] 3. Human in the loop: confirm `write_note` by interrupting the graph and resuming it
-- [ ] 4. Streaming and tracing
+- [x] 4. Streaming and tracing
 - [ ] 5. Context management: trimming and summarizing messages
 - [ ] 6. Structured output with Pydantic
 - [ ] 7. Planning with replanning (plan-and-execute)
@@ -192,7 +227,9 @@ Some known limitations of the framework-free project were left on purpose, to be
 - `/reset` does not free memory: every previous conversation stays in the checkpointer until the chat ends.
 - With up to 6 attempts by default, a failing API can take a while before the error shows.
 - `langchain-google-genai` only turns the **first** `SystemMessage` into `system_instruction`: a system message placed later, with none before it, is silently dropped. The agent always puts it first, and a test checks it.
-- `/history` shows a tool request as an empty `[ai]` line: it does not say which tool was asked for. Step 4 (tracing) will show it.
+- A model call's trace line comes after its text: LangGraph sends a node's update once the node has ended.
+- The trace numbers the model calls per stream: after an approval, the resumed part counts from 1 again.
+- The trace does not show how long a tool took. LangGraph's `tasks` stream mode would give it.
 - Cancelling a turn removes its messages, not what its tools did: a note approved before a failure stays on disk, and the model does not know about it.
 - The framework-free project saw the model ask again for a declined call. With Gemini 3 and the same refusal message, a first trial did not show it, but a model is not deterministic: it is not proven gone.
 - The notes folder is relative to the folder the chat is started from.
