@@ -1,14 +1,21 @@
 """Terminal chat with the agent."""
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_core.messages import ToolCall
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from agent_ia_langgraph.agent import DEFAULT_SYSTEM_PROMPT, Agent, ApprovalRequest
+from agent_ia_langgraph.agent import (
+    DEFAULT_SYSTEM_PROMPT,
+    Agent,
+    ApprovalRequest,
+    Event,
+    Reply,
+    TextChunk,
+)
 from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 EXIT_COMMANDS = {"/quit", "/exit"}
@@ -86,20 +93,54 @@ class ChatCli:
                 continue
 
             try:
-                result = self._agent.chat(user_input)
-                while isinstance(result, ApprovalRequest):
-                    result = self._agent.resume(self._ask_approval(result))
+                self._send(user_input)
             except (KeyboardInterrupt, EOFError):
                 self._agent.cancel()
                 print("\n[request cancelled]")
-                continue
             except Exception as error:
-                print(f"[error] {error}")
-                continue
-
-            print(f"AI: {result}\n")
+                print(f"\n[error] {error}")
 
         print("Goodbye!")
+
+    def _send(self, user_input: str) -> None:
+        """Send a message and show the reply, asking for approvals on the way.
+
+        Args:
+            user_input: What the user typed.
+        """
+        events = self._agent.chat_stream(user_input)
+        while True:
+            outcome = self._show(events)
+            if isinstance(outcome, Reply):
+                return
+            events = self._agent.resume_stream(self._ask_approval(outcome))
+
+    def _show(self, events: Generator[Event]) -> Reply | ApprovalRequest:
+        """Print the reply as it comes, and return how the stream ended.
+
+        Closing the stream, even on Ctrl+C, cancels a turn left unfinished.
+
+        Args:
+            events: The events of a turn, or of its resumed part.
+
+        Returns:
+            The whole reply, or the calls waiting for approval.
+        """
+        writing = False
+        try:
+            for event in events:
+                if isinstance(event, TextChunk):
+                    if not writing:
+                        print("AI: ", end="")
+                        writing = True
+                    print(event.text, end="", flush=True)
+                elif isinstance(event, Reply | ApprovalRequest):
+                    if writing:
+                        print()
+                    return event
+        finally:
+            events.close()
+        raise RuntimeError("The stream ended without a reply")
 
     def _ask_approval(self, request: ApprovalRequest) -> set[str]:
         """Ask the user to approve each tool call of the request.
