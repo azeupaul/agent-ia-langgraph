@@ -22,6 +22,7 @@ from agent_ia_langgraph.agent import (
     ToolDone,
     ToolRequested,
 )
+from agent_ia_langgraph.tasks import TaskList
 from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 EXIT_COMMANDS = {"/quit", "/exit"}
@@ -63,6 +64,7 @@ class ChatCli:
             "/history": self._show_history,
             "/reset": self._reset,
             "/trace": self._toggle_trace,
+            "/tasks": self._show_tasks,
         }
         self._tracing = False
 
@@ -80,6 +82,7 @@ class ChatCli:
         print(" - /history to view the conversation history")
         print(" - /reset to start a new conversation")
         print(" - /trace to show or hide what the agent does")
+        print(" - /tasks to list the tasks mentioned in the conversation")
         print(" - /quit or /exit to end the session")
         print("Type your message and press Enter to send it.\n")
 
@@ -240,6 +243,33 @@ class ChatCli:
                 print(f"[ai] → {calls}")
             else:
                 print(f"[{message.type}] {shorten(message.text)}")
+
+    def _show_tasks(self) -> None:
+        """Ask the model for the tasks mentioned in the conversation, and list them.
+
+        The most urgent tasks come first. The request is not added to the
+        conversation.
+        """
+        if not self._agent.history and not self._agent.summary:
+            print("[no conversation yet]")
+            return
+
+        try:
+            task_list = self._agent.extract(TaskList.INSTRUCTION, TaskList)
+        except KeyboardInterrupt:
+            print("\n[request cancelled]")
+            return
+        except Exception as error:
+            print(f"[error] {error}")
+            return
+
+        if not task_list.tasks:
+            print("[no tasks found]")
+            return
+
+        print(f"Tasks ({len(task_list.tasks)}):")
+        for line in task_list.lines():
+            print(f"  {line}")
 
 
 def main() -> None:
