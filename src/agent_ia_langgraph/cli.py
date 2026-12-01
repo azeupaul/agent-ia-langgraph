@@ -14,8 +14,10 @@ from agent_ia_langgraph.agent import (
     Agent,
     ApprovalRequest,
     Event,
+    HistorySummarized,
     ModelCalled,
     Reply,
+    SummaryFailed,
     TextChunk,
     ToolDone,
     ToolRequested,
@@ -188,8 +190,21 @@ class ChatCli:
         print(f"[trace {'on' if self._tracing else 'off'}]")
 
     @staticmethod
-    def _describe(event: ModelCalled | ToolRequested | ToolDone) -> str:
+    def _describe(
+        event: HistorySummarized
+        | SummaryFailed
+        | ModelCalled
+        | ToolRequested
+        | ToolDone,
+    ) -> str:
         """Return a trace line for an event of the agent."""
+        if isinstance(event, HistorySummarized):
+            return (
+                f"    ~~> history summarized: {event.summarized} messages "
+                f"replaced, {event.kept} kept"
+            )
+        if isinstance(event, SummaryFailed):
+            return f"    ~~> summary failed: {event.error}, history kept unchanged"
         if isinstance(event, ModelCalled):
             return (
                 f"    <-- model call #{event.number}: "

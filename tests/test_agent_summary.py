@@ -1,7 +1,7 @@
 import pytest
 from langchain_core.messages import SystemMessage
 
-from agent_ia_langgraph.agent import Agent
+from agent_ia_langgraph.agent import Agent, HistorySummarized, SummaryFailed
 from tests.fakes import RecordingChatModel
 
 
@@ -144,3 +144,30 @@ def test_ctrl_c_during_the_summary_cancels_the_turn() -> None:
         "Hi, I am Paul.",
         "Hello Paul.",
     ]
+
+
+def test_the_stream_reports_a_summary() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Hello Paul.", "Paul introduced himself.", "Nice city."])
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+
+    events = list(agent.chat_stream("I live in Douala."))
+
+    assert HistorySummarized(summarized=2, kept=1) in events
+
+
+def test_the_stream_reports_a_failed_summary() -> None:
+    model = RecordingChatModel(
+        messages=iter(["Hello Paul.", "Nice city."]),
+        failure=RuntimeError("Summary unavailable"),
+        fail_from_call=2,
+        fail_until_call=2,
+    )
+    agent = Agent(model, max_history_tokens=1, keep_recent_turns=1)
+    agent.chat("Hi, I am Paul.")
+
+    events = list(agent.chat_stream("I live in Douala."))
+
+    assert SummaryFailed(error="Summary unavailable") in events

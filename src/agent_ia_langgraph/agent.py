@@ -28,6 +28,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.prebuilt.tool_node import ToolCallRequest
@@ -115,6 +116,23 @@ class ToolDone:
 
 
 @dataclass(frozen=True)
+class HistorySummarized:
+    """The old turns were replaced by a summary, at the start of the turn."""
+
+    summarized: int
+    """How many messages the summary replaced."""
+    kept: int
+    """How many messages were kept as they are."""
+
+
+@dataclass(frozen=True)
+class SummaryFailed:
+    """The summary failed: the conversation is kept whole for now."""
+
+    error: str
+
+
+@dataclass(frozen=True)
 class ApprovalRequest:
     """Tool calls that wait for the user's approval before they run.
 
@@ -127,7 +145,16 @@ class ApprovalRequest:
     """The calls to approve, each with its name, arguments and id."""
 
 
-Event = TextChunk | ModelCalled | ToolRequested | ToolDone | Reply | ApprovalRequest
+Event = (
+    TextChunk
+    | HistorySummarized
+    | SummaryFailed
+    | ModelCalled
+    | ToolRequested
+    | ToolDone
+    | Reply
+    | ApprovalRequest
+)
 """Everything a turn's stream yields, in the order it happens."""
 
 
@@ -264,10 +291,16 @@ class Agent:
             reply = self._summarizer.invoke(
                 [SystemMessage(content=SUMMARY_INSTRUCTION), HumanMessage(transcript)]
             )
-        except Exception:
+        except Exception as error:
             # The user's message is waiting: a failed summary must not fail
             # the turn. The next turn tries again.
+            get_stream_writer()(SummaryFailed(error=str(error)))
             return {}
+
+        get_stream_writer()(
+            HistorySummarized(summarized=len(old), kept=len(messages) - len(old))
+        )
+
         return {
             "summary": reply.text,
             "messages": [RemoveMessage(id=message.id) for message in old if message.id],
@@ -491,7 +524,7 @@ class Agent:
             for part in self._graph.stream(
                 graph_input,
                 self._config,
-                stream_mode=["messages", "updates"],
+                stream_mode=["messages", "updates", "custom"],
                 version="v2",
             ):
                 if part["type"] == "messages":
@@ -502,6 +535,8 @@ class Agent:
                         yield TextChunk(text=chunk.text)
                 elif part["type"] == "updates":
                     yield from self._trace(part["data"], numbers)
+                elif part["type"] == "custom":
+                    yield part["data"]
         except BaseException:
             self._cancel()
             raise
