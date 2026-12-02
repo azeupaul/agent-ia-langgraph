@@ -6,7 +6,7 @@ The goal is not only to use LangGraph, but to see, for each mechanism, what the 
 
 ## Status
 
-Step 6 is done: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call. The reply is printed as it is generated, and `/trace` shows the model calls, their tokens and the tool calls. Past a token threshold, the old turns are replaced by a summary, sent in the system prompt. `/tasks` asks the model for the tasks of the conversation, as a validated Pydantic object.
+Step 7 is done, and with it the port of the framework-free project: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call. The reply is printed as it is generated, and `/trace` shows the model calls, their tokens and the tool calls. Past a token threshold, the old turns are replaced by a summary, sent in the system prompt. `/tasks` asks the model for the tasks of the conversation, as a validated Pydantic object. `/plan` splits a request into steps, has the plan approved, runs each step with the agent, and revises the steps left after each one.
 
 ## Without a framework → LangGraph
 
@@ -51,6 +51,14 @@ One row per mechanism, completed at each step.
 | Which tools need approval | `requires_confirmation=True` on the tool | `TOOLS_TO_CONFIRM` next to the tools, passed to `Agent(confirm_tools=...)`. A test checks that `write_note` is in it: forgetting it in `main` once let a note be written without asking |
 | A declined call | `_run_tool` returns `{"error": "The user declined..."}` | The review writes the declined ids in the state, and a `ToolNode` wrapper (`wrap_tool_call`) returns a `ToolMessage` with `status="error"` instead of running the tool |
 | Cancelling a paused turn | Nothing to cancel: the loop never stops | `cancel()` removes the turn's messages, which also drops the pending question. It does nothing when no turn is paused, checked with `get_state(config).interrupts` |
+| Making a plan | `Agent.plan()`, a call to `extract` with the `Plan` schema and its own instruction | The same `extract`, in the `plan` node of a **second graph**, `PlanRunner`'s, with its own state and checkpointer |
+| Approving a plan | The chat asks before running anything | `interrupt(plan)` in a `review_plan` node, then `Command(goto="start_step")` or `Command(goto="__end__")`: the node chooses where the graph goes, with no conditional edge |
+| Running a step | A normal turn of `chat_stream`, whose message repeats the whole plan | The agent's graph, compiled **without a checkpointer** (`Agent.as_subgraph()`) and invoked in the `execute_step` node. The step starts from scratch, with the goal and what the steps done found. Its messages are saved in the plan's checkpoint, not in the chat's |
+| Revising the plan | Never: the steps run as planned, even when one reveals something unexpected | A `replan` node after each step asks for a `Replan`: the final answer, or the steps left, rewritten from what was found. A Pydantic validator requires exactly one of the two. `max_steps_run` stops a replanner that never ends |
+| What the conversation keeps | Every step message, stored as a **user message** the user never typed | Only the request and the final answer, added with `update_state` (`Agent.remember`). A failed or dropped plan leaves nothing |
+| Approving a tool in a step | The `confirm` callback, as in any turn | The `interrupt` of the agent's graph goes up to the plan's graph, which pauses. On resume, LangGraph runs `execute_step` **again from its start**, and the agent's graph goes on where it stopped: what must happen once, such as announcing the step, lives in a node of its own, `start_step` |
+| Tracing a plan | `/trace`, as for any turn | `subgraphs=True` streams the updates of the agent's graph inside a step, with a namespace (`ns`) telling where they come from. The plan and the replans call the model through `extract`, with no update to trace: their calls are counted from the `messages` stream, where each reply ends with a piece marked `chunk_position="last"` |
+| Saving a plan | Nothing to save: a plan lives in a local variable | The `Plan`, its steps and their results are saved by the checkpointer. LangGraph warns that a future version will refuse to read back types it does not know. In that strict mode, it allows the types that appear in the state's schema, so `plan: Plan` must stay typed: the tests run in strict mode (`LANGGRAPH_STRICT_MSGPACK=true`, set in `tests/conftest.py`) |
 
 The framework does not replace the call to Gemini: it wraps it. `langgraph` builds on `langchain-core`, which provides the shared building blocks (messages, tools, chat models), while ready-made components such as `ToolNode` live in a separate package, `langgraph-prebuilt`.
 
@@ -87,9 +95,10 @@ Without tools, the agent builds a simpler graph, `START → call_model → END`,
 
 | File | Role |
 |---|---|
-| `agent.py` | `Agent`: builds the graph, and exposes `chat`, `resume`, `cancel`, `extract`, `history`, `summary` and `reset`. `ApprovalRequest`: the calls waiting for approval |
+| `agent.py` | `Agent`: builds the graph, and exposes `chat`, `resume`, `cancel`, `extract`, `history`, `summary` and `reset`, plus `as_subgraph`, `remember` and `trace` for the plans. `ApprovalRequest`: the calls waiting for approval |
 | `tools.py` | The tools, `build_tools(notes_dir)`, which gives them to the agent, and `TOOLS_TO_CONFIRM` |
 | `tasks.py` | `Task` and `TaskList`, the schema of `/tasks`, ported as is from the framework-free project |
+| `planning.py` | `Plan`, `Step` and `Replan`, the schemas of `/plan`, and `PlanRunner`, the graph that plans, runs and revises |
 | `cli.py` | `ChatCli`, the terminal chat loop, and `main`, which assembles the model, the tools, the agent and the chat |
 
 ### Tools
@@ -210,6 +219,46 @@ Tasks (3):
 - `with_structured_output` sends the JSON Schema that Pydantic generates from the model. The field descriptions are part of it, so they are a prompt: "Use medium when the user gave no clue" is how the model picks a priority. A deadline stays in the user's words, since the model does not know today's date.
 - The schema constrains the shape of the JSON, not every Pydantic rule. When validation fails, the model gets its own reply and the problems, and tries again, up to `max_attempts` (3). Then `extract` raises `ExtractionError`.
 
+### Planning
+
+`/plan <request>` splits the request into steps before doing anything, shows the plan, runs it only if the user approves it, and revises the steps left after each step:
+
+```
+START ──► plan ──► review_plan ──(declined)──► END
+                       │ (approved)
+                       ▼
+                   start_step ──► execute_step ──► replan ──(answer)──► END
+                       ▲                             │
+                       └──────(steps left)───────────┘
+```
+
+| Node | Role |
+|---|---|
+| `plan` | Asks for a `Plan` with `extract`: the model sees the conversation and the list of tools, but cannot call them. At most 5 steps |
+| `review_plan` | Pauses with `interrupt(plan)`, then goes to the first step or to the end with `Command(goto=...)` |
+| `start_step` | Only announces the step in the stream (`StepStarted`). It is a node of its own because `execute_step` runs again after a tool approval |
+| `execute_step` | Runs the step with the agent's graph, as a subgraph. The step's prompt carries the goal and what the steps done found, never the messages of the other steps |
+| `replan` | Asks for a `Replan`: the final answer, or the steps left. With the answer, the request and the answer go into the chat's conversation |
+
+`PlanRunner.run_stream`, `approve_plan_stream` and `resume_stream` yield the plan's events: `StepStarted`, `StepResult`, `PlanRevised` when the replanner changes the steps left, the agent's `ModelCalled`, `ToolRequested` and `ToolDone`, then a `PlanReview`, an `ApprovalRequest` or the `Reply`. `run`, `approve_plan` and `resume` read the same streams to their end.
+
+A real run, with `/trace`, of the request the framework-free project measured: the time in Tokyo and in Bafoussam, the minutes left before midnight in each city, and a note.
+
+![A plan of four steps: the times, the calculations and the note, with the approval of write_note in step 4](docs/images/plan-trace.png)
+
+After the approval of `write_note`, the resumed stream counts from `#1` again. Calls `#3`, `#6`, `#9`, then `#2` after the approval, are the replans: none changed the steps, so there is no `[plan revised]` line. The same request without `/plan`, after `/reset`:
+
+![The same request without a plan: both times in one call, both calculations in another, then the note](docs/images/no-plan-trace.png)
+
+| December 2026, `gemini-3.5-flash-lite` | Model calls | Tokens in | Tokens out |
+|---|---|---|---|
+| With `/plan` | 13: the plan, 8 for the steps, 4 replans | 7,252 | 895 |
+| Without a plan | 4 | 2,848 | 291 |
+
+The framework-free project measured 11 calls and 13,538 tokens in with a plan, 4 calls and 2,908 tokens without: a plan cost 4.7 times the input tokens, against 2.5 times here. This version makes **more** calls, one replan after each step, but sends **fewer** tokens: there, each step was a turn of the chat, whose history grew and whose message repeated the whole plan. Here, each step starts from scratch: its calls stay between 580 and 920 tokens in, most of them the system prompt and the tools.
+
+The conclusion of the framework-free project stands: without a plan, the model asked for both times in a single call, then for both calculations in a single call. Today's models already plan in their tool loop. An explicit plan pays off when it brings something the loop does not: a review before the agent acts, a long task where the model could lose its way, or a revision when a step finds something unexpected. Here, the 4 replans revised nothing: it is the price of being able to.
+
 ### Commands
 
 | Command | Action |
@@ -218,10 +267,11 @@ Tasks (3):
 | `/reset` | Start a new conversation |
 | `/trace` | Show or hide the model calls, their tokens and the tool calls |
 | `/tasks` | List the tasks mentioned in the conversation, the most urgent first |
+| `/plan <request>` | Plan the request, ask for approval, then run it step by step, revising the steps left |
 | `/quit`, `/exit`, `Ctrl+D` | Leave |
 | `Ctrl+C` | Cancel the current request or approval question, or leave at the prompt |
 
-Each command is a method of `ChatCli`, found in a dictionary: adding a command adds a method and a line, without touching the chat loop.
+Each command is a method of `ChatCli`, found in a dictionary: adding a command adds a method and a line, without touching the chat loop. `/plan` is the exception: it takes the rest of the line as its request.
 
 ## Getting started
 
@@ -240,6 +290,7 @@ uv run agent-ia-langgraph
 | `GEMINI_API_KEY` | yes | |
 | `GEMINI_MODEL` | no | `gemini-3.5-flash-lite` |
 | `MAX_HISTORY_TOKENS` | no | unset: never summarize. The tokens the old turns may reach before they are summarized |
+| `LANGGRAPH_STRICT_MSGPACK` | no | unset: LangGraph warns when it reads back the plan's types. Set it to `true` in the shell, not in `.env`: `LANGGRAPH_STRICT_MSGPACK=true uv run agent-ia-langgraph` |
 
 `langchain-google-genai` reads `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) itself, so the `.env` file of the framework-free project works as is. Without a key, the chat refuses to start. An invalid key only fails at the first request.
 
@@ -268,14 +319,14 @@ Each step maps a mechanism written by hand in the framework-free project to its 
 - [x] 4. Streaming and tracing
 - [x] 5. Context management: trimming and summarizing messages
 - [x] 6. Structured output with Pydantic
-- [ ] 7. Planning with replanning (plan-and-execute)
+- [x] 7. Planning with replanning (plan-and-execute)
 - [ ] Beyond the framework-free project
   - [ ] Evaluation: a question set, LLM as a judge, before/after comparisons
   - [ ] RAG: long-term memory over the notes written by `write_note`
   - [ ] Multi-agents: a supervisor delegating to specialized agents
   - [ ] MCP: plugging in standardized external tools
 
-Some known limitations of the framework-free project were left on purpose, to be solved here the framework's way: the model requesting a declined call again (step 3), a summary on every turn when the threshold is too low (step 5), and a plan that is never revised (step 7).
+Some known limitations of the framework-free project were left on purpose, to be solved here the framework's way: the model requesting a declined call again (step 3), a summary on every turn when the threshold is too low (step 5), and a plan that is never revised, whose step messages were stored as user messages (step 7).
 
 ## Known limitations
 
@@ -288,11 +339,15 @@ Some known limitations of the framework-free project were left on purpose, to be
 - The trace does not show how long a tool took. LangGraph's `tasks` stream mode would give it.
 - `MAX_HISTORY_TOKENS` counts tokens approximately: it is a budget, not an exact limit. Below the size of one turn, the oldest turn is summarized at the start of nearly every turn, which is the point of such a threshold.
 - A summary loses details: it keeps what the model judges useful.
-- The trace does not show an extraction or its invalid replies: `extract` runs outside the graph and its stream.
+- The trace of the chat does not show the extraction of `/tasks` or its invalid replies: `extract` runs outside the agent's graph and its stream. The trace of `/plan` does show the calls of the plan and the replans.
 - The system prompt asks to use tools for "information you do not have": in a real run, the model called `get_current_time` after "I live in Bafoussam". The prompt could be tightened.
 - Cancelling a turn removes its messages, not what its tools did: a note approved before a failure stays on disk, and the model does not know about it.
 - The framework-free project saw the model ask again for a declined call. With Gemini 3 and the same refusal message, a first trial did not show it, but a model is not deterministic: it is not proven gone.
 - The notes folder is relative to the folder the chat is started from.
+- A plan lives in memory, like the conversation. `Ctrl+C` during a plan drops it: the next `/plan` starts a new one, and the steps already done are not resumed.
+- The replanner may answer as soon as it judges the results enough, and skip the steps left: in a run, it computed the time left before midnight itself instead of running the planned `calculate` step. The result was right, but the tool was there to avoid computing by heart.
+- The planner sometimes adds a last step such as "Write the final answer", which the replanner does anyway. In two runs, the first replan dropped it.
+- Without `LANGGRAPH_STRICT_MSGPACK=true`, the chat prints LangGraph's warnings about the plan's types it reads back from the checkpoint. The variable must be set before LangGraph is imported, so the `.env` file is read too late for it.
 
 ## License
 
