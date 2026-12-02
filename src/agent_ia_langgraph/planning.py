@@ -1,8 +1,16 @@
 """Planning: a request split into steps, revised after each step."""
 
-from typing import Self
+from dataclasses import dataclass
+from typing import Any, Self, TypedDict
+from uuid import uuid4
 
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 from pydantic import BaseModel, Field, model_validator
+
+from agent_ia_langgraph.agent import Agent
 
 MAX_STEPS = 5
 """The most steps a plan may have, to keep plans short and cheap."""
@@ -61,3 +69,89 @@ class Replan(BaseModel):
         if bool(self.answer) == bool(self.steps):
             raise ValueError("give either the final answer or the steps left, not both")
         return self
+
+
+PLAN_INSTRUCTION = (
+    "You plan how an assistant will handle the user's request, before it "
+    "starts. Split the request into a few concrete steps, in order. Each "
+    "step must be doable with the assistant's tools, or by reasoning and "
+    "writing. Use the conversation as context. Never do the steps yourself: "
+    "only plan them. A simple request needs a single step."
+)
+"""The system prompt of the request that makes the plan."""
+
+
+@dataclass(frozen=True)
+class PlanReview:
+    """A plan that waits for the user's approval before any step runs."""
+
+    plan: Plan
+
+
+class _PlanInput(TypedDict):
+    """What starts a plan: the user's request."""
+
+    request: str
+
+
+class _PlanState(_PlanInput):
+    """The state of a plan's graph: the request and its plan."""
+
+    plan: Plan
+
+
+class PlanRunner:
+    """Plans a request, has the plan approved, then runs it step by step.
+
+    The plan and the progress live in the state of a graph of their own,
+    saved by a checkpointer, so a plan can pause for the user's approval.
+    """
+
+    def __init__(self, agent: Agent) -> None:
+        """Create a runner that plans and runs with an agent.
+
+        Args:
+            agent: The agent whose model plans and whose graph runs the steps,
+                with its tools and approvals.
+        """
+        self._agent = agent
+        self._config: RunnableConfig = {}
+        builder = StateGraph(_PlanState, input_schema=_PlanInput)
+        builder.add_node("plan", self._plan)
+        builder.add_node("review_plan", self._review_plan)
+        builder.add_edge(START, "plan")
+        builder.add_edge("plan", "review_plan")
+        builder.add_edge("review_plan", END)
+        self._graph = builder.compile(checkpointer=InMemorySaver())
+
+    def _plan(self, state: _PlanState) -> dict[str, Any]:
+        """Graph node: ask the model for a plan of the request.
+
+        The model sees the conversation and the tools, but cannot call them.
+        """
+        tools = self._agent.tool_descriptions or "(none)"
+        request = f"Available tools:\n{tools}\n\nRequest to plan: {state['request']}"
+        plan = self._agent.extract(request, Plan, instructions=PLAN_INSTRUCTION)
+        return {"plan": plan}
+
+    def _review_plan(self, state: _PlanState) -> dict[str, Any]:
+        """Graph node: pause until the user approves the plan."""
+        interrupt(state["plan"])
+        return {}
+
+    def run(self, request: str) -> str | PlanReview:
+        """Plan a request and pause for the user's approval.
+
+        Each plan runs in a new thread of the runner's graph.
+
+        Args:
+            request: What the user wants done.
+
+        Returns:
+            The plan to approve.
+        """
+        self._config = {"configurable": {"thread_id": str(uuid4())}}
+        result = self._graph.invoke({"request": request}, self._config)
+        if "__interrupt__" in result:
+            return PlanReview(plan=result["__interrupt__"][0].value)
+        return ""

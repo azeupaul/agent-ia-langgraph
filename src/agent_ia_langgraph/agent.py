@@ -232,6 +232,7 @@ class Agent:
         )
         self._system_prompt = system_prompt
         self._max_iterations = max_iterations
+        self._tools = list(tools)
         # The summary and the extraction need the model without tools.
         self._model_without_tools = model
         self._max_history_tokens = max_history_tokens
@@ -576,7 +577,12 @@ class Agent:
         yield Reply(text=snapshot.values["messages"][-1].text)
 
     def extract[T: BaseModel](
-        self, instruction: str, schema: type[T], *, max_attempts: int = 3
+        self,
+        instruction: str,
+        schema: type[T],
+        *,
+        max_attempts: int = 3,
+        instructions: str = EXTRACT_INSTRUCTION,
     ) -> T:
         """Ask a question about the conversation and get the answer as an object.
 
@@ -588,6 +594,8 @@ class Agent:
             instruction: What to extract, such as "List the tasks I mentioned".
             schema: The Pydantic model the answer must follow.
             max_attempts: The most requests, the first one included.
+            instructions: The system prompt of the request, such as the
+                planner's. Defaults to EXTRACT_INSTRUCTION.
 
         Returns:
             The answer, as an instance of the schema.
@@ -599,7 +607,7 @@ class Agent:
         """
         if max_attempts < 1:
             raise ValueError(f"max_attempts must be at least 1, got {max_attempts}")
-        sections = [EXTRACT_INSTRUCTION]
+        sections = [instructions]
         if self.summary:
             sections.append(SUMMARY_PREFIX + self.summary)
         request = [
@@ -653,6 +661,14 @@ class Agent:
             The compiled graph, which takes and returns {"messages": [...]}.
         """
         return self._graph_builder.compile()
+
+    @property
+    def tool_descriptions(self) -> str:
+        """The agent's tools, one per line with its description, for a prompt.
+
+        A planner reads it to plan steps the tools can do.
+        """
+        return "\n".join(f"- {tool.name}: {tool.description}" for tool in self._tools)
 
     @property
     def summary(self) -> str:
