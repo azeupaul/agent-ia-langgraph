@@ -77,3 +77,14 @@ def test_an_approved_plan_runs_its_steps_in_order() -> None:
     assert "Compute the time left before midnight" in step_two
     # The steps never enter the chat's conversation.
     assert agent.history == []
+
+
+def test_a_declined_plan_runs_nothing() -> None:
+    model = RecordingChatModel(messages=iter([MIDNIGHT_PLAN.model_dump_json()]))
+    runner = PlanRunner(Agent(model, tools=[get_time]))
+    runner.run("How long before midnight in Tokyo?")
+
+    result = runner.approve_plan(False)
+
+    assert result is None
+    assert len(model.received) == 1  # the plan only

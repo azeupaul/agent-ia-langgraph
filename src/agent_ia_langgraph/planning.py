@@ -1,7 +1,7 @@
 """Planning: a request split into steps, revised after each step."""
 
 from dataclasses import dataclass
-from typing import Any, Self, TypedDict
+from typing import Any, Literal, Self, TypedDict
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
@@ -126,7 +126,6 @@ class PlanRunner:
         builder.add_edge(START, "plan")
         builder.add_edge("plan", "review_plan")
         builder.add_node("execute_step", self._execute_step)
-        builder.add_edge("review_plan", "execute_step")
         builder.add_conditional_edges("execute_step", self._next)
         self._graph = builder.compile(checkpointer=InMemorySaver())
 
@@ -140,10 +139,18 @@ class PlanRunner:
         plan = self._agent.extract(request, Plan, instructions=PLAN_INSTRUCTION)
         return {"plan": plan}
 
-    def _review_plan(self, state: _PlanState) -> dict[str, Any]:
-        """Graph node: pause until the user approves the plan."""
-        interrupt(state["plan"])
-        return {}
+    def _review_plan(
+        self, state: _PlanState
+    ) -> Command[Literal["execute_step", "__end__"]]:
+        """Graph node: pause until the user approves the plan, then go on or stop.
+
+        Returns:
+            Where to go next: the first step if the user approves the plan,
+            the end of the graph otherwise.
+        """
+        if interrupt(state["plan"]):
+            return Command(goto="execute_step")
+        return Command(goto="__end__")
 
     def _execute_step(self, state: _PlanState) -> dict[str, Any]:
         """Graph node: run the next step with the agent's graph.
@@ -207,7 +214,7 @@ class PlanRunner:
             return PlanReview(plan=result["__interrupt__"][0].value)
         return ""
 
-    def approve_plan(self, approved: bool) -> str | PlanReview:
+    def approve_plan(self, approved: bool) -> str | PlanReview | None:
         """Answer the plan review: run the plan, or drop it.
 
         Args:
@@ -217,4 +224,5 @@ class PlanRunner:
             The result of the last step.
         """
         result = self._graph.invoke(Command(resume=approved), self._config)
-        return str(result["results"][-1])
+        results = result.get("results")
+        return str(results[-1]) if results else None
