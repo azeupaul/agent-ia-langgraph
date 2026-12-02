@@ -30,6 +30,7 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command, interrupt
@@ -257,6 +258,7 @@ class Agent:
         else:
             graph_builder.add_edge("call_model", END)
 
+        self._graph_builder = graph_builder
         self._graph = graph_builder.compile(checkpointer=InMemorySaver())
 
     def _call_model(self, state: _AgentState) -> dict[str, list[BaseMessage]]:
@@ -638,6 +640,19 @@ class Agent:
         snapshot = self._graph.get_state(self._config)
 
         return list(snapshot.values.get("messages", []))
+
+    def as_subgraph(self) -> CompiledStateGraph[Any, None, Any, Any]:
+        """Return the agent's graph, to run inside another graph.
+
+        It has the same nodes as the chat, but no checkpointer of its own: it
+        uses the parent graph's, so a tool call waiting for approval pauses
+        the parent too. It starts from the messages it is given, and never
+        reads or changes the chat's conversation.
+
+        Returns:
+            The compiled graph, which takes and returns {"messages": [...]}.
+        """
+        return self._graph_builder.compile()
 
     @property
     def summary(self) -> str:

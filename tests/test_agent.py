@@ -1,5 +1,5 @@
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from agent_ia_langgraph.agent import Agent
 from tests.fakes import RecordingChatModel
@@ -102,3 +102,21 @@ def test_an_interrupted_turn_leaves_the_conversation_unchanged() -> None:
         ("human", "My name is Ada."),
         ("ai", "Hello."),
     ]
+
+
+def test_the_agent_graph_can_run_as_a_subgraph_with_its_own_messages() -> None:
+    model = RecordingChatModel(messages=iter(["Hello.", "Step done."]))
+    agent = Agent(model, system_prompt="Be brief.")
+    agent.chat("Hi.")
+
+    subgraph = agent.as_subgraph()
+    result = subgraph.invoke({"messages": [HumanMessage("Do the step.")]})
+
+    # The step starts from its own messages, not from the conversation...
+    assert [message.text for message in result["messages"]] == [
+        "Do the step.",
+        "Step done.",
+    ]
+    assert [message.text for message in model.received[1]][1:] == ["Do the step."]
+    # ...and leaves the conversation as it was.
+    assert [message.text for message in agent.history] == ["Hi.", "Hello."]
