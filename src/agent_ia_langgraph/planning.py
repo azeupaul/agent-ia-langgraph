@@ -108,6 +108,10 @@ class StepResult:
     result: str
 
 
+class PlanError(Exception):
+    """The plan did not reach an answer within the allowed steps."""
+
+
 class _PlanInput(TypedDict):
     """What starts a plan: the user's request."""
 
@@ -134,14 +138,17 @@ class PlanRunner:
     saved by a checkpointer, so a plan can pause for the user's approval.
     """
 
-    def __init__(self, agent: Agent) -> None:
+    def __init__(self, agent: Agent, *, max_steps_run: int = 2 * MAX_STEPS) -> None:
         """Create a runner that plans and runs with an agent.
 
         Args:
             agent: The agent whose model plans and whose graph runs the steps,
                 with its tools and approvals.
+            max_steps_run: The most steps a plan may run, replans included. It
+                stops a replanner that keeps adding steps.
         """
         self._agent = agent
+        self._max_steps_run = max_steps_run
         self._config: RunnableConfig = {}
         self._executor = agent.as_subgraph()
         builder = StateGraph(_PlanState, input_schema=_PlanInput)
@@ -204,6 +211,10 @@ class PlanRunner:
         Returns:
             The end of the graph with the final answer, or the next step with
             the revised steps left.
+
+        Raises:
+            PlanError: If the replanner wants more steps once max_steps_run
+                steps have run.
         """
         left = "".join(f"- {step.description}\n" for step in state["steps"])
         request = (
@@ -213,6 +224,11 @@ class PlanRunner:
         replan = self._agent.extract(request, Replan, instructions=REPLAN_INSTRUCTION)
         if replan.answer:
             return Command(goto="__end__", update={"answer": replan.answer})
+
+        if len(state["done"]) >= self._max_steps_run:
+            raise PlanError(
+                f"The plan did not finish within {self._max_steps_run} steps"
+            )
         return Command(goto="execute_step", update={"steps": replan.steps})
 
     @staticmethod

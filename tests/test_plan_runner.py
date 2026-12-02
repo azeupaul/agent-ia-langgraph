@@ -1,8 +1,16 @@
+import pytest
 from langchain_core.messages import AIMessage, ToolCall
 from langchain_core.tools import tool
 
 from agent_ia_langgraph.agent import Agent, ApprovalRequest
-from agent_ia_langgraph.planning import Plan, PlanReview, PlanRunner, Replan, Step
+from agent_ia_langgraph.planning import (
+    Plan,
+    PlanError,
+    PlanReview,
+    PlanRunner,
+    Replan,
+    Step,
+)
 from tests.fakes import RecordingChatModel
 
 
@@ -172,3 +180,27 @@ def test_what_a_step_finds_can_change_the_rest_of_the_plan() -> None:
     assert "Find a park to visit" in replan_request
     # The revised step ran instead of the planned one.
     assert "Find a museum to visit" in model.received[3][-1].text
+
+
+def test_a_plan_that_never_ends_stops_after_max_steps_run() -> None:
+    plan = Plan(goal="Never finish", steps=[Step(description="Step 1")])
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                plan.model_dump_json(),
+                "Done 1.",
+                go_on("Step 2"),
+                "Done 2.",
+                go_on("Step 3"),  # past the budget: the plan must stop here
+                "Done 3.",
+                answer("Too late."),
+            ]
+        )
+    )
+    runner = PlanRunner(Agent(model), max_steps_run=2)
+    runner.run("Do something that never ends.")
+
+    with pytest.raises(PlanError, match="within 2 steps"):
+        runner.approve_plan(True)
+
+    assert len(model.received) == 5  # the plan, then 2 steps and their replans
