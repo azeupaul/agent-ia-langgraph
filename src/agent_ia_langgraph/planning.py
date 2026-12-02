@@ -126,6 +126,19 @@ class StepStarted:
     description: str
 
 
+type PlanEvent = (
+    PlanReview
+    | StepStarted
+    | StepResult
+    | ModelCalled
+    | ToolRequested
+    | ToolDone
+    | ApprovalRequest
+    | Reply
+)
+"""What a plan's stream yields."""
+
+
 class PlanError(Exception):
     """The plan did not reach an answer within the allowed steps."""
 
@@ -174,8 +187,10 @@ class PlanRunner:
         builder.add_node("review_plan", self._review_plan)
         builder.add_edge(START, "plan")
         builder.add_edge("plan", "review_plan")
+        builder.add_node("start_step", self._start_step)
         builder.add_node("execute_step", self._execute_step)
         builder.add_node("replan", self._replan)
+        builder.add_edge("start_step", "execute_step")
         builder.add_edge("execute_step", "replan")
         self._graph = builder.compile(checkpointer=InMemorySaver())
 
@@ -191,7 +206,7 @@ class PlanRunner:
 
     def _review_plan(
         self, state: _PlanState
-    ) -> Command[Literal["execute_step", "__end__"]]:
+    ) -> Command[Literal["start_step", "__end__"]]:
         """Graph node: pause until the user approves the plan, then go on or stop.
 
         Returns:
@@ -199,8 +214,17 @@ class PlanRunner:
             the end of the graph otherwise.
         """
         if interrupt(state["plan"]):
-            return Command(goto="execute_step")
+            return Command(goto="start_step")
         return Command(goto="__end__")
+
+    def _start_step(self, state: _PlanState) -> None:
+        """Graph node: tell the stream that the next step starts.
+
+        It is a node of its own because LangGraph runs the step's node again
+        when a tool call in it was approved: the step would start twice.
+        """
+        write = get_stream_writer()
+        write(StepStarted(len(state["done"]) + 1, state["steps"][0].description))
 
     def _execute_step(self, state: _PlanState) -> dict[str, Any]:
         """Graph node: run the next step with the agent's graph.
@@ -209,8 +233,7 @@ class PlanRunner:
         the steps done found. Nothing changes before the agent's graph runs:
         if a tool call in it waits for approval, LangGraph runs this node
         again on resume, and the agent's graph goes on where it stopped.
-        The stream gets a StepStarted event before the step, and its
-        StepResult after.
+        The stream gets its StepResult after.
 
         Returns:
             The update to merge into the state: the steps left, and the steps
@@ -218,7 +241,6 @@ class PlanRunner:
         """
         step, *rest = state["steps"]
         write = get_stream_writer()
-        write(StepStarted(len(state["done"]) + 1, step.description))
         prompt = (
             f"{self._progress(state['plan'].goal, state['done'])}\n"
             f"Do this step now, and only this step: {step.description}"
@@ -228,7 +250,7 @@ class PlanRunner:
         write(done)
         return {"steps": rest, "done": [*state["done"], done]}
 
-    def _replan(self, state: _PlanState) -> Command[Literal["execute_step", "__end__"]]:
+    def _replan(self, state: _PlanState) -> Command[Literal["start_step", "__end__"]]:
         """Graph node: after a step, give the answer or revise the steps left.
 
         With the final answer, the request and the answer go into the
@@ -257,7 +279,7 @@ class PlanRunner:
                 f"The plan did not finish within {self._max_steps_run} steps"
             )
 
-        return Command(goto="execute_step", update={"steps": replan.steps})
+        return Command(goto="start_step", update={"steps": replan.steps})
 
     @staticmethod
     def _progress(goal: str, done: list[StepResult]) -> str:
@@ -299,11 +321,21 @@ class PlanRunner:
         result = self._graph.invoke(Command(resume=approved), self._config)
         return self._outcome(result)
 
-    def approve_plan_stream(
-        self, approved: bool
-    ) -> Generator[
-        StepStarted | StepResult | ModelCalled | ToolRequested | ToolDone | Reply
-    ]:
+    def run_stream(self, request: str) -> Generator[PlanEvent]:
+        """Plan a request, and yield the events until the plan waits for approval.
+
+        Each plan runs in a new thread of the runner's graph.
+
+        Args:
+            request: What the user wants done.
+
+        Yields:
+            The events of the planning, then the PlanReview to answer.
+        """
+        self._config = {"configurable": {"thread_id": str(uuid4())}}
+        yield from self._stream({"request": request})
+
+    def approve_plan_stream(self, approved: bool) -> Generator[PlanEvent]:
         """Answer the plan review, and yield the plan's progress as it comes.
 
         Args:
@@ -311,12 +343,40 @@ class PlanRunner:
 
         Yields:
             Each step as it starts and once it is done, with the model calls
-            and tool calls of the agent inside it, then the final answer.
-            Nothing if the user drops the plan.
+            and tool calls of the agent inside it, then the final answer or
+            the ApprovalRequest of a paused step. Nothing if the user drops
+            the plan.
+        """
+        yield from self._stream(Command(resume=approved))
+
+    def resume_stream(self, approved: Collection[str]) -> Generator[PlanEvent]:
+        """Go on with a step paused by an ApprovalRequest, and yield the events.
+
+        The step goes on where it stopped: it is not shown as starting again.
+
+        Args:
+            approved: The ids of the calls the user approved.
+
+        Yields:
+            The rest of the plan's events, then the final answer or the next
+            ApprovalRequest.
+        """
+        yield from self._stream(Command(resume=list(approved)))
+
+    def _stream(self, graph_input: _PlanInput | Command[Any]) -> Generator[PlanEvent]:
+        """Run the plan's graph and yield its events as they come.
+
+        Args:
+            graph_input: The request that starts a plan, or the Command that
+                resumes a paused one.
+
+        Yields:
+            The events of the plan and of the agent in its steps, then how
+            the run ended: a PlanReview, an ApprovalRequest or the Reply.
         """
         numbers = count(start=1)
         for part in self._graph.stream(
-            Command(resume=approved),
+            graph_input,
             self._config,
             stream_mode=["custom", "updates"],
             subgraphs=True,
@@ -328,7 +388,15 @@ class PlanRunner:
                 # The steps' updates come from the agent's graph, whose
                 # nodes the agent knows how to trace.
                 yield from self._agent.trace(part["data"], numbers)
-        answer = self._graph.get_state(self._config).values.get("answer")
+        snapshot = self._graph.get_state(self._config)
+        if snapshot.interrupts:
+            value = snapshot.interrupts[0].value
+            if isinstance(value, Plan):
+                yield PlanReview(plan=value)
+            else:
+                yield ApprovalRequest(calls=value)
+            return
+        answer = snapshot.values.get("answer")
         if answer:
             yield Reply(answer)
 

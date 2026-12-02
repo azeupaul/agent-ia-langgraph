@@ -5,6 +5,7 @@ from langchain_core.tools import tool
 from agent_ia_langgraph.agent import (
     Agent,
     ApprovalRequest,
+    ModelCalled,
     Reply,
     ToolDone,
     ToolRequested,
@@ -280,4 +281,33 @@ def test_the_stream_shows_the_tool_calls_of_a_step() -> None:
         ToolRequested(name="get_time", args={"city": "Tokyo"}),
         ToolDone(name="get_time", result="23:10 in Tokyo", failed=False),
         StepResult(description="Get the time in Tokyo", result="It is 23:10 in Tokyo."),
+    ]
+
+
+def test_the_stream_pauses_for_the_plan_and_the_tool_calls() -> None:
+    call = ToolCall(name="get_time", args={"city": "Tokyo"}, id="call_1")
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                TOKYO_PLAN.model_dump_json(),
+                AIMessage(content="", tool_calls=[call]),
+                "It is 23:10 in Tokyo.",
+                answer("It is 23:10 in Tokyo."),
+            ]
+        )
+    )
+    runner = PlanRunner(Agent(model, tools=[get_time], confirm_tools={"get_time"}))
+
+    planned = list(runner.run_stream("What time is it in Tokyo?"))
+    paused = list(runner.approve_plan_stream(True))
+    resumed = list(runner.resume_stream({"call_1"}))
+
+    assert planned[-1] == PlanReview(plan=TOKYO_PLAN)
+    assert paused[-1] == ApprovalRequest(calls=[{**call, "type": "tool_call"}])
+    # The step goes on where it stopped: although LangGraph runs the step's
+    # node again, it is not shown as starting twice.
+    assert [event for event in resumed if not isinstance(event, ModelCalled)] == [
+        ToolDone(name="get_time", result="23:10 in Tokyo", failed=False),
+        StepResult(description="Get the time in Tokyo", result="It is 23:10 in Tokyo."),
+        Reply(text="It is 23:10 in Tokyo."),
     ]
