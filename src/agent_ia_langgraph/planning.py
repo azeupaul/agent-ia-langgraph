@@ -6,7 +6,7 @@ from itertools import count
 from typing import Any, Literal, Self, TypedDict
 from uuid import uuid4
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_stream_writer
@@ -383,14 +383,16 @@ class PlanRunner:
                 resumes a paused one.
 
         Yields:
-            The events of the plan and of the agent in its steps, then how
+            The events of the plan and of the agent in its steps, with every
+            model call, those of the plan and the replans included, then how
             the run ended: a PlanReview, an ApprovalRequest or the Reply.
         """
         numbers = count(start=1)
+        reply: AIMessageChunk | None = None
         for part in self._graph.stream(
             graph_input,
             self._config,
-            stream_mode=["custom", "updates"],
+            stream_mode=["custom", "updates", "messages"],
             subgraphs=True,
             version="v2",
         ):
@@ -400,6 +402,22 @@ class PlanRunner:
                 # The steps' updates come from the agent's graph, whose
                 # nodes the agent knows how to trace.
                 yield from self._agent.trace(part["data"], numbers)
+            elif part["type"] == "messages" and not part["ns"]:
+                # The plan's own nodes call the model through extract: they
+                # have no update to trace, so their calls are counted from
+                # the pieces of each reply.
+                chunk, _ = part["data"]
+                if not isinstance(chunk, AIMessageChunk):
+                    continue
+                reply = chunk if reply is None else reply + chunk
+                if chunk.chunk_position == "last":
+                    usage: dict[str, Any] = dict(reply.usage_metadata or {})
+                    yield ModelCalled(
+                        number=next(numbers),
+                        input_tokens=usage.get("input_tokens", 0),
+                        output_tokens=usage.get("output_tokens", 0),
+                    )
+                    reply = None
         snapshot = self._graph.get_state(self._config)
         if snapshot.interrupts:
             value = snapshot.interrupts[0].value

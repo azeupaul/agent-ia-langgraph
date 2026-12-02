@@ -305,7 +305,7 @@ def test_the_stream_pauses_for_the_plan_and_the_tool_calls() -> None:
     )
     runner = PlanRunner(Agent(model, tools=[get_time], confirm_tools={"get_time"}))
 
-    planned = list(runner.run_stream("What time is it in Tokyo?"))
+    planned = list(runner.run_stream("How long before midnight in Tokyo?"))
     paused = list(runner.approve_plan_stream(True))
     resumed = list(runner.resume_stream({"call_1"}))
 
@@ -351,4 +351,46 @@ def test_the_stream_shows_a_revised_plan() -> None:
         StepStarted(number=1, description="Check the weather in Douala"),
         PlanRevised(steps=[Step(description="Find a museum to visit")]),
         StepStarted(number=2, description="Find a museum to visit"),
+    ]
+
+
+def costing(text: str, input_tokens: int, output_tokens: int) -> AIMessage:
+    """A model reply with what it cost in tokens, as Gemini reports it."""
+    return AIMessage(
+        content=text,
+        usage_metadata={
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        },
+    )
+
+
+def test_the_stream_counts_the_model_calls_of_the_plan_and_the_replans() -> None:
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                costing(MIDNIGHT_PLAN.model_dump_json(), 100, 10),
+                costing("It is 23:10 in Tokyo.", 200, 20),  # step 1
+                costing(go_on("Compute the time left before midnight"), 300, 30),
+                costing("50 minutes are left.", 400, 40),  # step 2
+                costing(answer("50 minutes are left before midnight."), 500, 50),
+            ]
+        )
+    )
+    runner = PlanRunner(Agent(model))
+
+    planned = list(runner.run_stream("How long before midnight in Tokyo?"))
+    ran = list(runner.approve_plan_stream(True))
+
+    # The plan and the replans are model calls too: the trace shows the whole
+    # cost of a plan, not only that of its steps.
+    assert [event for event in planned if isinstance(event, ModelCalled)] == [
+        ModelCalled(number=1, input_tokens=100, output_tokens=10),
+    ]
+    assert [event for event in ran if isinstance(event, ModelCalled)] == [
+        ModelCalled(number=1, input_tokens=200, output_tokens=20),
+        ModelCalled(number=2, input_tokens=300, output_tokens=30),
+        ModelCalled(number=3, input_tokens=400, output_tokens=40),
+        ModelCalled(number=4, input_tokens=500, output_tokens=50),
     ]
