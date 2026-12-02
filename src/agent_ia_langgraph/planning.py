@@ -208,6 +208,9 @@ class PlanRunner:
     def _replan(self, state: _PlanState) -> Command[Literal["execute_step", "__end__"]]:
         """Graph node: after a step, give the answer or revise the steps left.
 
+        With the final answer, the request and the answer go into the
+        chat's conversation.
+
         Returns:
             The end of the graph with the final answer, or the next step with
             the revised steps left.
@@ -223,12 +226,14 @@ class PlanRunner:
         )
         replan = self._agent.extract(request, Replan, instructions=REPLAN_INSTRUCTION)
         if replan.answer:
+            self._agent.remember(state["request"], replan.answer)
             return Command(goto="__end__", update={"answer": replan.answer})
 
         if len(state["done"]) >= self._max_steps_run:
             raise PlanError(
                 f"The plan did not finish within {self._max_steps_run} steps"
             )
+
         return Command(goto="execute_step", update={"steps": replan.steps})
 
     @staticmethod
@@ -307,4 +312,5 @@ class PlanRunner:
                 return PlanReview(plan=value)
             return ApprovalRequest(calls=value)
         answer = result.get("answer")
+
         return str(answer) if answer else None

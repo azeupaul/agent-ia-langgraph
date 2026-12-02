@@ -670,6 +670,20 @@ class Agent:
         """
         return "\n".join(f"- {tool.name}: {tool.description}" for tool in self._tools)
 
+    def remember(self, request: str, answer: str) -> None:
+        """Add an exchange to the conversation, as if it were a turn.
+
+        A plan uses it to leave its request and final answer in the chat,
+        without the prompts and messages of its steps.
+
+        Args:
+            request: What the user asked.
+            answer: The answer they got.
+        """
+        self._graph.update_state(
+            self._config, {"messages": [HumanMessage(request), AIMessage(answer)]}
+        )
+
     @property
     def summary(self) -> str:
         """The summary of the turns removed from the conversation, or "" if none.
