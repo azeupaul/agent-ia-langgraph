@@ -213,13 +213,17 @@ def test_a_plan_that_never_ends_stops_after_max_steps_run() -> None:
             ]
         )
     )
-    runner = PlanRunner(Agent(model), max_steps_run=2)
+    agent = Agent(model)
+    runner = PlanRunner(agent, max_steps_run=2)
     runner.run("Do something that never ends.")
 
     with pytest.raises(PlanError, match="within 2 steps"):
         runner.approve_plan(True)
 
     assert len(model.received) == 5  # the plan, then 2 steps and their replans
+    # A plan without an answer leaves nothing in the chat's conversation, not
+    # even the request.
+    assert agent.history == []
 
 
 def test_the_stream_shows_each_step_then_the_answer() -> None:
