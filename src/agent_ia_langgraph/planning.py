@@ -8,7 +8,7 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, model_validator
 
@@ -83,11 +83,29 @@ PLAN_INSTRUCTION = (
 """The system prompt of the request that makes the plan."""
 
 
+REPLAN_INSTRUCTION = (
+    "You check the progress of a plan after each step. Given the goal and "
+    "what the steps done found, either give the final answer to the user, "
+    "if they are enough, or give the steps still to do. Change the steps "
+    "left if what was found makes them wrong or useless. Never repeat a "
+    "step already done."
+)
+"""The system prompt of the request that revises a plan after a step."""
+
+
 @dataclass(frozen=True)
 class PlanReview:
     """A plan that waits for the user's approval before any step runs."""
 
     plan: Plan
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """A step done, with what it found."""
+
+    description: str
+    result: str
 
 
 class _PlanInput(TypedDict):
@@ -97,11 +115,16 @@ class _PlanInput(TypedDict):
 
 
 class _PlanState(_PlanInput):
-    """The state of a plan's graph: the request, its plan and the results."""
+    """The state of a plan's graph: the plan, the progress and the answer."""
 
     plan: Plan
-    results: list[str]
-    """The final message of each step done, in order."""
+    """The plan as the user approved it."""
+    steps: list[Step]
+    """The steps still to do, the next one first. A replan replaces them."""
+    done: list[StepResult]
+    """The steps done, in order, with what they found."""
+    answer: str
+    """The final answer, once the replanner gives it."""
 
 
 class PlanRunner:
@@ -127,7 +150,8 @@ class PlanRunner:
         builder.add_edge(START, "plan")
         builder.add_edge("plan", "review_plan")
         builder.add_node("execute_step", self._execute_step)
-        builder.add_conditional_edges("execute_step", self._next)
+        builder.add_node("replan", self._replan)
+        builder.add_edge("execute_step", "replan")
         self._graph = builder.compile(checkpointer=InMemorySaver())
 
     def _plan(self, state: _PlanState) -> dict[str, Any]:
@@ -138,7 +162,7 @@ class PlanRunner:
         tools = self._agent.tool_descriptions or "(none)"
         request = f"Available tools:\n{tools}\n\nRequest to plan: {state['request']}"
         plan = self._agent.extract(request, Plan, instructions=PLAN_INSTRUCTION)
-        return {"plan": plan}
+        return {"plan": plan, "steps": plan.steps, "done": []}
 
     def _review_plan(
         self, state: _PlanState
@@ -156,47 +180,53 @@ class PlanRunner:
     def _execute_step(self, state: _PlanState) -> dict[str, Any]:
         """Graph node: run the next step with the agent's graph.
 
-        The step starts from scratch, so its prompt carries the goal, the plan
-        and the results of the steps done. Nothing changes before the agent's
-        graph runs: if a tool call in it waits for approval, LangGraph runs
-        this node again on resume, and the agent's graph goes on where it
-        stopped.
+        The step starts from scratch, so its prompt carries the goal and what
+        the steps done found. Nothing changes before the agent's graph runs:
+        if a tool call in it waits for approval, LangGraph runs this node
+        again on resume, and the agent's graph goes on where it stopped.
 
         Returns:
-            The update to merge into the state: the results with the new one.
+            The update to merge into the state: the steps left, and the steps
+            done with the new one.
         """
-        results = state.get("results", [])
-        prompt = self._step_prompt(state["plan"], results)
+        step, *rest = state["steps"]
+        prompt = (
+            f"{self._progress(state['plan'].goal, state['done'])}\n"
+            f"Do this step now, and only this step: {step.description}"
+        )
         output = self._executor.invoke({"messages": [HumanMessage(prompt)]})
-        return {"results": [*results, output["messages"][-1].text]}
+        done = StepResult(step.description, output["messages"][-1].text)
+        return {"steps": rest, "done": [*state["done"], done]}
+
+    def _replan(self, state: _PlanState) -> Command[Literal["execute_step", "__end__"]]:
+        """Graph node: after a step, give the answer or revise the steps left.
+
+        Returns:
+            The end of the graph with the final answer, or the next step with
+            the revised steps left.
+        """
+        left = "".join(f"- {step.description}\n" for step in state["steps"])
+        request = (
+            f"{self._progress(state['plan'].goal, state['done'])}\n"
+            f"Steps left in the plan:\n{left or '(none)'}"
+        )
+        replan = self._agent.extract(request, Replan, instructions=REPLAN_INSTRUCTION)
+        if replan.answer:
+            return Command(goto="__end__", update={"answer": replan.answer})
+        return Command(goto="execute_step", update={"steps": replan.steps})
 
     @staticmethod
-    def _step_prompt(plan: Plan, results: list[str]) -> str:
-        """Return the message that asks for the next step of the plan.
+    def _progress(goal: str, done: list[StepResult]) -> str:
+        """Return the goal and the steps done with what they found, for a prompt.
 
         Args:
-            plan: The plan being run.
-            results: The results of the steps done, in order.
+            goal: What the plan must reach.
+            done: The steps done, in order.
         """
-        steps = "\n".join(plan.lines())
-        done = "".join(
-            f"Result of step {number}: {result}\n"
-            for number, result in enumerate(results, start=1)
+        steps = "".join(
+            f"- {step.description}\n  Result: {step.result}\n" for step in done
         )
-        number = len(results) + 1
-        return (
-            f"We are following this plan to reach the goal: {plan.goal}\n"
-            f"{steps}\n\n{done}\n"
-            f"Do step {number} now, and only this step: "
-            f"{plan.steps[number - 1].description}"
-        )
-
-    @staticmethod
-    def _next(state: _PlanState) -> str:
-        """Conditional edge: go on with the next step, or end once all ran."""
-        if len(state["results"]) < len(state["plan"].steps):
-            return "execute_step"
-        return END
+        return f"Goal: {goal}\n\nSteps done:\n{steps or '(none)'}\n"
 
     def run(self, request: str) -> str | PlanReview | ApprovalRequest | None:
         """Plan a request and pause for the user's approval.
@@ -219,7 +249,7 @@ class PlanRunner:
             approved: Whether the user approves the plan.
 
         Returns:
-            The result of the last step, a tool call to approve if a step
+            The final answer, a tool call to approve if a step
             pauses, or None if the user drops the plan.
         """
         result = self._graph.invoke(Command(resume=approved), self._config)
@@ -237,7 +267,7 @@ class PlanRunner:
             approved: The ids of the calls the user approved.
 
         Returns:
-            The result of the last step, or the next tool call to approve.
+            The final answer, or the next tool call to approve.
         """
         result = self._graph.invoke(Command(resume=list(approved)), self._config)
         return self._outcome(result)
@@ -252,13 +282,13 @@ class PlanRunner:
             result: What the plan's graph returned, paused or ended.
 
         Returns:
-            The plan to approve, a tool call to approve, the result of the last
-            step, or None if the plan was dropped.
+            The plan to approve, a tool call to approve, the final answer, or
+            None if the plan was dropped.
         """
         if "__interrupt__" in result:
             value = result["__interrupt__"][0].value
             if isinstance(value, Plan):
                 return PlanReview(plan=value)
             return ApprovalRequest(calls=value)
-        results = result.get("results")
-        return str(results[-1]) if results else None
+        answer = result.get("answer")
+        return str(answer) if answer else None

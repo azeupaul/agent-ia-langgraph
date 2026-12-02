@@ -2,7 +2,7 @@ from langchain_core.messages import AIMessage, ToolCall
 from langchain_core.tools import tool
 
 from agent_ia_langgraph.agent import Agent, ApprovalRequest
-from agent_ia_langgraph.planning import Plan, PlanReview, PlanRunner, Step
+from agent_ia_langgraph.planning import Plan, PlanReview, PlanRunner, Replan, Step
 from tests.fakes import RecordingChatModel
 
 
@@ -38,6 +38,16 @@ def ask_for_time(city: str, call_id: str) -> AIMessage:
     return AIMessage(content="", tool_calls=[call])
 
 
+def go_on(*descriptions: str) -> str:
+    """A replan, as JSON, that goes on with these steps."""
+    return Replan(steps=[Step(description=d) for d in descriptions]).model_dump_json()
+
+
+def answer(text: str) -> str:
+    """A replan, as JSON, that gives the final answer."""
+    return Replan(answer=text).model_dump_json()
+
+
 MIDNIGHT_PLAN = Plan(
     goal="Know how long is left before midnight in Tokyo",
     steps=[
@@ -54,7 +64,9 @@ def test_an_approved_plan_runs_its_steps_in_order() -> None:
                 MIDNIGHT_PLAN.model_dump_json(),
                 ask_for_time("Tokyo", "call_1"),  # step 1
                 "It is 23:10 in Tokyo.",
+                go_on("Compute the time left before midnight"),  # replan
                 "50 minutes are left.",  # step 2
+                answer("50 minutes are left before midnight in Tokyo."),
             ]
         )
     )
@@ -62,17 +74,17 @@ def test_an_approved_plan_runs_its_steps_in_order() -> None:
     runner = PlanRunner(agent)
     runner.run("How long before midnight in Tokyo?")
 
-    answer = runner.approve_plan(True)
+    result = runner.approve_plan(True)
 
-    assert answer == "50 minutes are left."
+    assert result == "50 minutes are left before midnight in Tokyo."
     # Step 1 ran its tool through the agent's graph.
     assert model.received[2][-1].text == "23:10 in Tokyo"
-    # Step 2 starts from scratch: its prompt carries the goal, the plan and
-    # what step 1 found.
-    assert len(model.received[3]) == 1  # no message of step 1
-    step_two = model.received[3][-1].text
+    # Step 2 starts from scratch: its prompt carries the goal and what the
+    # steps done found.
+    assert len(model.received[4]) == 1  # no message of step 1
+    step_two = model.received[4][-1].text
     assert "Know how long is left before midnight in Tokyo" in step_two
-    assert "1. Get the time in Tokyo" in step_two
+    assert "Get the time in Tokyo" in step_two
     assert "It is 23:10 in Tokyo." in step_two
     assert "Compute the time left before midnight" in step_two
     # The steps never enter the chat's conversation.
@@ -107,6 +119,7 @@ def test_a_step_waits_for_the_approval_of_its_tool_calls() -> None:
                 plan.model_dump_json(),
                 AIMessage(content="", tool_calls=[call]),  # the step asks
                 "The note is saved.",
+                answer("Your note is saved."),
             ]
         )
     )
@@ -119,10 +132,43 @@ def test_a_step_waits_for_the_approval_of_its_tool_calls() -> None:
     assert request == ApprovalRequest(calls=[{**call, "type": "tool_call"}])
     assert saved == []
 
-    answer = runner.resume({"call_1"})
+    result = runner.resume({"call_1"})
 
-    assert answer == "The note is saved."
+    assert result == "Your note is saved."
     assert saved == ["Meeting"]
     # On resume, the step goes on where it stopped: the model that asked for
     # the tool is not called again.
-    assert len(model.received) == 3
+    assert len(model.received) == 4  # plan, step asking, step answer, replan
+
+
+def test_what_a_step_finds_can_change_the_rest_of_the_plan() -> None:
+    plan = Plan(
+        goal="Plan an outing in Douala",
+        steps=[
+            Step(description="Check the weather in Douala"),
+            Step(description="Find a park to visit"),
+        ],
+    )
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                plan.model_dump_json(),
+                "It rains all day in Douala.",  # step 1
+                go_on("Find a museum to visit"),  # the park makes no sense now
+                "The maritime museum is open.",  # the revised step 2
+                answer("Visit the maritime museum: it rains all day."),
+            ]
+        )
+    )
+    runner = PlanRunner(Agent(model))
+    runner.run("Plan an outing in Douala today.")
+
+    result = runner.approve_plan(True)
+
+    assert result == "Visit the maritime museum: it rains all day."
+    # The replanner saw what step 1 found, and the steps it planned.
+    replan_request = model.received[2][-1].text
+    assert "It rains all day in Douala." in replan_request
+    assert "Find a park to visit" in replan_request
+    # The revised step ran instead of the planned one.
+    assert "Find a museum to visit" in model.received[3][-1].text
