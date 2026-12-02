@@ -1,6 +1,6 @@
 """Planning: a request split into steps, revised after each step."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Generator
 from dataclasses import dataclass
 from typing import Any, Literal, Self, TypedDict
 from uuid import uuid4
@@ -8,11 +8,12 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, model_validator
 
-from agent_ia_langgraph.agent import Agent, ApprovalRequest
+from agent_ia_langgraph.agent import Agent, ApprovalRequest, Reply
 
 MAX_STEPS = 5
 """The most steps a plan may have, to keep plans short and cheap."""
@@ -108,6 +109,15 @@ class StepResult:
     result: str
 
 
+@dataclass(frozen=True)
+class StepStarted:
+    """A step of the plan starts."""
+
+    number: int
+    """The step's place among the steps run, from 1."""
+    description: str
+
+
 class PlanError(Exception):
     """The plan did not reach an answer within the allowed steps."""
 
@@ -191,18 +201,23 @@ class PlanRunner:
         the steps done found. Nothing changes before the agent's graph runs:
         if a tool call in it waits for approval, LangGraph runs this node
         again on resume, and the agent's graph goes on where it stopped.
+        The stream gets a StepStarted event before the step, and its
+        StepResult after.
 
         Returns:
             The update to merge into the state: the steps left, and the steps
             done with the new one.
         """
         step, *rest = state["steps"]
+        write = get_stream_writer()
+        write(StepStarted(len(state["done"]) + 1, step.description))
         prompt = (
             f"{self._progress(state['plan'].goal, state['done'])}\n"
             f"Do this step now, and only this step: {step.description}"
         )
         output = self._executor.invoke({"messages": [HumanMessage(prompt)]})
         done = StepResult(step.description, output["messages"][-1].text)
+        write(done)
         return {"steps": rest, "done": [*state["done"], done]}
 
     def _replan(self, state: _PlanState) -> Command[Literal["execute_step", "__end__"]]:
@@ -275,6 +290,27 @@ class PlanRunner:
         """
         result = self._graph.invoke(Command(resume=approved), self._config)
         return self._outcome(result)
+
+    def approve_plan_stream(
+        self, approved: bool
+    ) -> Generator[StepStarted | StepResult | Reply]:
+        """Answer the plan review, and yield the plan's progress as it comes.
+
+        Args:
+            approved: Whether the user approves the plan.
+
+        Yields:
+            Each step as it starts and once it is done, then the final
+            answer. Nothing if the user drops the plan.
+        """
+        for part in self._graph.stream(
+            Command(resume=approved), self._config, stream_mode="custom", version="v2"
+        ):
+            if part["type"] == "custom":
+                yield part["data"]
+        answer = self._graph.get_state(self._config).values.get("answer")
+        if answer:
+            yield Reply(answer)
 
     def resume(
         self, approved: Collection[str]

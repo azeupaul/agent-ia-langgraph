@@ -2,7 +2,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolCall
 from langchain_core.tools import tool
 
-from agent_ia_langgraph.agent import Agent, ApprovalRequest
+from agent_ia_langgraph.agent import Agent, ApprovalRequest, Reply
 from agent_ia_langgraph.planning import (
     Plan,
     PlanError,
@@ -10,6 +10,8 @@ from agent_ia_langgraph.planning import (
     PlanRunner,
     Replan,
     Step,
+    StepResult,
+    StepStarted,
 )
 from tests.fakes import RecordingChatModel
 
@@ -210,3 +212,36 @@ def test_a_plan_that_never_ends_stops_after_max_steps_run() -> None:
         runner.approve_plan(True)
 
     assert len(model.received) == 5  # the plan, then 2 steps and their replans
+
+
+def test_the_stream_shows_each_step_then_the_answer() -> None:
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                MIDNIGHT_PLAN.model_dump_json(),
+                ask_for_time("Tokyo", "call_1"),  # step 1
+                "It is 23:10 in Tokyo.",
+                go_on("Compute the time left before midnight"),  # as planned
+                "50 minutes are left.",  # step 2
+                answer("50 minutes are left before midnight in Tokyo."),
+            ]
+        )
+    )
+    runner = PlanRunner(Agent(model, tools=[get_time]))
+    runner.run("How long before midnight in Tokyo?")
+
+    events = list(runner.approve_plan_stream(True))
+
+    progress = [
+        event for event in events if isinstance(event, (StepStarted, StepResult, Reply))
+    ]
+    assert progress == [
+        StepStarted(number=1, description="Get the time in Tokyo"),
+        StepResult(description="Get the time in Tokyo", result="It is 23:10 in Tokyo."),
+        StepStarted(number=2, description="Compute the time left before midnight"),
+        StepResult(
+            description="Compute the time left before midnight",
+            result="50 minutes are left.",
+        ),
+        Reply(text="50 minutes are left before midnight in Tokyo."),
+    ]
