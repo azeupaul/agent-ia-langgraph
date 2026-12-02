@@ -1,7 +1,7 @@
 from langchain_core.messages import AIMessage, ToolCall
 from langchain_core.tools import tool
 
-from agent_ia_langgraph.agent import Agent
+from agent_ia_langgraph.agent import Agent, ApprovalRequest
 from agent_ia_langgraph.planning import Plan, PlanReview, PlanRunner, Step
 from tests.fakes import RecordingChatModel
 
@@ -88,3 +88,41 @@ def test_a_declined_plan_runs_nothing() -> None:
 
     assert result is None
     assert len(model.received) == 1  # the plan only
+
+
+def test_a_step_waits_for_the_approval_of_its_tool_calls() -> None:
+    saved: list[str] = []
+
+    @tool
+    def save_note(title: str) -> str:
+        """Save a note."""
+        saved.append(title)
+        return f"Saved {title}"
+
+    plan = Plan(goal="Keep a note", steps=[Step(description="Save the note")])
+    call = ToolCall(name="save_note", args={"title": "Meeting"}, id="call_1")
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                plan.model_dump_json(),
+                AIMessage(content="", tool_calls=[call]),  # the step asks
+                "The note is saved.",
+            ]
+        )
+    )
+    agent = Agent(model, tools=[save_note], confirm_tools={"save_note"})
+    runner = PlanRunner(agent)
+    runner.run("Save a note about the meeting.")
+
+    request = runner.approve_plan(True)
+
+    assert request == ApprovalRequest(calls=[{**call, "type": "tool_call"}])
+    assert saved == []
+
+    answer = runner.resume({"call_1"})
+
+    assert answer == "The note is saved."
+    assert saved == ["Meeting"]
+    # On resume, the step goes on where it stopped: the model that asked for
+    # the tool is not called again.
+    assert len(model.received) == 3

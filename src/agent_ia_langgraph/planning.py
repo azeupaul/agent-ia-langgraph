@@ -1,5 +1,6 @@
 """Planning: a request split into steps, revised after each step."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Literal, Self, TypedDict
 from uuid import uuid4
@@ -11,7 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, model_validator
 
-from agent_ia_langgraph.agent import Agent
+from agent_ia_langgraph.agent import Agent, ApprovalRequest
 
 MAX_STEPS = 5
 """The most steps a plan may have, to keep plans short and cheap."""
@@ -197,7 +198,7 @@ class PlanRunner:
             return "execute_step"
         return END
 
-    def run(self, request: str) -> str | PlanReview:
+    def run(self, request: str) -> str | PlanReview | ApprovalRequest | None:
         """Plan a request and pause for the user's approval.
 
         Each plan runs in a new thread of the runner's graph.
@@ -209,20 +210,55 @@ class PlanRunner:
             The plan to approve.
         """
         self._config = {"configurable": {"thread_id": str(uuid4())}}
-        result = self._graph.invoke({"request": request}, self._config)
-        if "__interrupt__" in result:
-            return PlanReview(plan=result["__interrupt__"][0].value)
-        return ""
+        return self._outcome(self._graph.invoke({"request": request}, self._config))
 
-    def approve_plan(self, approved: bool) -> str | PlanReview | None:
+    def approve_plan(self, approved: bool) -> str | PlanReview | ApprovalRequest | None:
         """Answer the plan review: run the plan, or drop it.
 
         Args:
             approved: Whether the user approves the plan.
 
         Returns:
-            The result of the last step.
+            The result of the last step, a tool call to approve if a step
+            pauses, or None if the user drops the plan.
         """
         result = self._graph.invoke(Command(resume=approved), self._config)
+        return self._outcome(result)
+
+    def resume(
+        self, approved: Collection[str]
+    ) -> str | PlanReview | ApprovalRequest | None:
+        """Go on with a step paused by an `ApprovalRequest`.
+
+        The step goes on where it stopped: the model that asked for the tool
+        is not called again.
+
+        Args:
+            approved: The ids of the calls the user approved.
+
+        Returns:
+            The result of the last step, or the next tool call to approve.
+        """
+        result = self._graph.invoke(Command(resume=list(approved)), self._config)
+        return self._outcome(result)
+
+    @staticmethod
+    def _outcome(
+        result: dict[str, Any],
+    ) -> str | PlanReview | ApprovalRequest | None:
+        """Turn the graph's output into what the caller needs next.
+
+        Args:
+            result: What the plan's graph returned, paused or ended.
+
+        Returns:
+            The plan to approve, a tool call to approve, the result of the last
+            step, or None if the plan was dropped.
+        """
+        if "__interrupt__" in result:
+            value = result["__interrupt__"][0].value
+            if isinstance(value, Plan):
+                return PlanReview(plan=value)
+            return ApprovalRequest(calls=value)
         results = result.get("results")
         return str(results[-1]) if results else None
