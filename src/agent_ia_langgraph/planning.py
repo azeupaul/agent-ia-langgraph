@@ -126,9 +126,18 @@ class StepStarted:
     description: str
 
 
+@dataclass(frozen=True)
+class PlanRevised:
+    """The replanner changed the steps left, from what the steps done found."""
+
+    steps: list[Step]
+    """The new steps left, the next one first."""
+
+
 type PlanEvent = (
     PlanReview
     | StepStarted
+    | PlanRevised
     | StepResult
     | ModelCalled
     | ToolRequested
@@ -255,6 +264,8 @@ class PlanRunner:
 
         With the final answer, the request and the answer go into the
         chat's conversation.
+        With steps left that differ from those planned, the stream gets a
+        PlanRevised event.
 
         Returns:
             The end of the graph with the final answer, or the next step with
@@ -278,6 +289,9 @@ class PlanRunner:
             raise PlanError(
                 f"The plan did not finish within {self._max_steps_run} steps"
             )
+
+        if replan.steps != state["steps"]:
+            get_stream_writer()(PlanRevised(replan.steps))
 
         return Command(goto="start_step", update={"steps": replan.steps})
 

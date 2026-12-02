@@ -14,6 +14,7 @@ from agent_ia_langgraph.planning import (
     Plan,
     PlanError,
     PlanReview,
+    PlanRevised,
     PlanRunner,
     Replan,
     Step,
@@ -239,6 +240,8 @@ def test_the_stream_shows_each_step_then_the_answer() -> None:
 
     events = list(runner.approve_plan_stream(True))
 
+    # The replan kept the step it had planned: the plan is not revised.
+    assert not any(isinstance(event, PlanRevised) for event in events)
     progress = [
         event for event in events if isinstance(event, (StepStarted, StepResult, Reply))
     ]
@@ -310,4 +313,38 @@ def test_the_stream_pauses_for_the_plan_and_the_tool_calls() -> None:
         ToolDone(name="get_time", result="23:10 in Tokyo", failed=False),
         StepResult(description="Get the time in Tokyo", result="It is 23:10 in Tokyo."),
         Reply(text="It is 23:10 in Tokyo."),
+    ]
+
+
+def test_the_stream_shows_a_revised_plan() -> None:
+    plan = Plan(
+        goal="Plan an outing in Douala",
+        steps=[
+            Step(description="Check the weather in Douala"),
+            Step(description="Find a park to visit"),
+        ],
+    )
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                plan.model_dump_json(),
+                "It rains all day in Douala.",
+                go_on("Find a museum to visit"),
+                "The maritime museum is open.",
+                answer("Visit the maritime museum: it rains all day."),
+            ]
+        )
+    )
+    runner = PlanRunner(Agent(model))
+    runner.run("Plan an outing in Douala today.")
+
+    events = list(runner.approve_plan_stream(True))
+
+    progress = [
+        event for event in events if isinstance(event, (StepStarted, PlanRevised))
+    ]
+    assert progress == [
+        StepStarted(number=1, description="Check the weather in Douala"),
+        PlanRevised(steps=[Step(description="Find a museum to visit")]),
+        StepStarted(number=2, description="Find a museum to visit"),
     ]
