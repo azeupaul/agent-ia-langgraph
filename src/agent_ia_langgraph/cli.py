@@ -22,10 +22,19 @@ from agent_ia_langgraph.agent import (
     ToolDone,
     ToolRequested,
 )
+from agent_ia_langgraph.planning import (
+    PlanEvent,
+    PlanReview,
+    PlanRevised,
+    PlanRunner,
+    StepResult,
+    StepStarted,
+)
 from agent_ia_langgraph.tasks import TaskList
 from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 EXIT_COMMANDS = {"/quit", "/exit"}
+PLAN_COMMAND = "/plan"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MAX_DISPLAY_LENGTH = 80
 NOTES_DIR = Path("notes")
@@ -60,6 +69,7 @@ class ChatCli:
             agent: The agent that answers, already configured.
         """
         self._agent = agent
+        self._planner = PlanRunner(agent)
         self._commands: dict[str, Callable[[], None]] = {
             "/history": self._show_history,
             "/reset": self._reset,
@@ -76,6 +86,9 @@ class ChatCli:
         prints the error and the chat goes on; the conversation is left as it
         was before the request. A tool that needs approval is run only if the
         user answers yes; Ctrl+C or Ctrl+D at the question cancels the request.
+        /plan <request> plans the request, asks for the plan's approval, then
+        runs it step by step; the conversation gets only the request and the
+        final answer.
         """
         print("Welcome to your agent with LangGraph!")
         print("Available Commands:")
@@ -83,6 +96,7 @@ class ChatCli:
         print(" - /reset to start a new conversation")
         print(" - /trace to show or hide what the agent does")
         print(" - /tasks to list the tasks mentioned in the conversation")
+        print(" - /plan <request> to plan a request, then run it step by step")
         print(" - /quit or /exit to end the session")
         print("Type your message and press Enter to send it.\n")
 
@@ -104,8 +118,12 @@ class ChatCli:
                 command()
                 continue
 
+            name, _, argument = user_input.partition(" ")
             try:
-                self._send(user_input)
+                if name.lower() == PLAN_COMMAND:
+                    self._plan(argument.strip())
+                else:
+                    self._send(user_input)
             except (KeyboardInterrupt, EOFError):
                 self._agent.cancel()
                 print("\n[request cancelled]")
@@ -178,6 +196,74 @@ class ChatCli:
             if answer in {"y", "yes"} and call["id"] is not None:
                 approved.add(call["id"])
         return approved
+
+    def _plan(self, request: str) -> None:
+        """Plan a request, ask for the plan's approval, then run it step by step.
+
+        Args:
+            request: What the user wants done, typed after /plan.
+        """
+        if not request:
+            print(f"[usage] {PLAN_COMMAND} <what you want done>")
+            return
+        events = self._planner.run_stream(request)
+        while True:
+            outcome = self._show_plan(events)
+            if isinstance(outcome, PlanReview):
+                approved = self._ask_plan_approval(outcome)
+                events = self._planner.approve_plan_stream(approved)
+            elif isinstance(outcome, ApprovalRequest):
+                events = self._planner.resume_stream(self._ask_approval(outcome))
+            else:
+                print(f"AI: {outcome.text}" if outcome else "[plan dropped]")
+                return
+
+    def _show_plan(
+        self, events: Generator[PlanEvent]
+    ) -> PlanReview | ApprovalRequest | Reply | None:
+        """Print a plan's progress, and return how the stream ended.
+
+        The steps and the revisions of the plan are always shown; the model
+        calls and tool calls only with /trace.
+
+        Args:
+            events: The events of a plan, or of its resumed part.
+
+        Returns:
+            The plan to approve, the calls waiting for approval, the final
+            answer, or None if the user dropped the plan.
+        """
+        try:
+            for event in events:
+                if isinstance(event, PlanReview | ApprovalRequest | Reply):
+                    return event
+                if isinstance(event, StepStarted):
+                    print(f"[step {event.number}] {event.description}")
+                elif isinstance(event, StepResult):
+                    print(f"    = {shorten(event.result)}")
+                elif isinstance(event, PlanRevised):
+                    steps = "; ".join(step.description for step in event.steps)
+                    print(f"[plan revised] {shorten(steps)}")
+                elif self._tracing:
+                    print(self._describe(event))
+        finally:
+            events.close()
+        return None
+
+    @staticmethod
+    def _ask_plan_approval(review: PlanReview) -> bool:
+        """Show the plan and ask the user to approve it.
+
+        Args:
+            review: The plan waiting for approval.
+
+        Returns:
+            Whether the user approves the plan. Any answer but yes drops it.
+        """
+        print(f"[plan] {review.plan.goal}")
+        for line in review.plan.lines():
+            print(f"  {line}")
+        return input("Run this plan? [y/N] ").strip().lower() in {"y", "yes"}
 
     def _reset(self) -> None:
         """Start a new conversation.
