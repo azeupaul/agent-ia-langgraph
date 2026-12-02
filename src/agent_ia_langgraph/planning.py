@@ -1,6 +1,6 @@
 """Planning: a request split into steps, revised after each step."""
 
-from collections.abc import Collection, Generator
+from collections.abc import Collection, Generator, Iterable
 from dataclasses import dataclass
 from itertools import count
 from typing import Any, Literal, Self, TypedDict
@@ -305,8 +305,7 @@ class PlanRunner:
         Returns:
             The plan to approve.
         """
-        self._config = {"configurable": {"thread_id": str(uuid4())}}
-        return self._outcome(self._graph.invoke({"request": request}, self._config))
+        return self._outcome(self.run_stream(request))
 
     def approve_plan(self, approved: bool) -> str | PlanReview | ApprovalRequest | None:
         """Answer the plan review: run the plan, or drop it.
@@ -318,8 +317,7 @@ class PlanRunner:
             The final answer, a tool call to approve if a step
             pauses, or None if the user drops the plan.
         """
-        result = self._graph.invoke(Command(resume=approved), self._config)
-        return self._outcome(result)
+        return self._outcome(self.approve_plan_stream(approved))
 
     def run_stream(self, request: str) -> Generator[PlanEvent]:
         """Plan a request, and yield the events until the plan waits for approval.
@@ -414,27 +412,23 @@ class PlanRunner:
         Returns:
             The final answer, or the next tool call to approve.
         """
-        result = self._graph.invoke(Command(resume=list(approved)), self._config)
-        return self._outcome(result)
+        return self._outcome(self.resume_stream(approved))
 
     @staticmethod
     def _outcome(
-        result: dict[str, Any],
+        events: Iterable[PlanEvent],
     ) -> str | PlanReview | ApprovalRequest | None:
-        """Turn the graph's output into what the caller needs next.
+        """Read a plan's events to the end and return how the run ended.
 
         Args:
-            result: What the plan's graph returned, paused or ended.
+            events: The events of a run of the plan's graph.
 
         Returns:
-            The plan to approve, a tool call to approve, the final answer, or
-            None if the plan was dropped.
+            The plan to approve, a tool call to approve, the text of the final
+            answer, or None if the user dropped the plan.
         """
-        if "__interrupt__" in result:
-            value = result["__interrupt__"][0].value
-            if isinstance(value, Plan):
-                return PlanReview(plan=value)
-            return ApprovalRequest(calls=value)
-        answer = result.get("answer")
-
-        return str(answer) if answer else None
+        outcome: PlanReview | ApprovalRequest | Reply | None = None
+        for event in events:
+            if isinstance(event, PlanReview | ApprovalRequest | Reply):
+                outcome = event
+        return outcome.text if isinstance(outcome, Reply) else outcome
