@@ -1,3 +1,4 @@
+from langchain_core.messages import AIMessage, ToolCall
 from langchain_core.tools import tool
 
 from agent_ia_langgraph.agent import Agent
@@ -29,3 +30,50 @@ def test_run_proposes_a_plan_and_waits_for_approval() -> None:
     request = model.received[0][-1].text
     assert "What time is it in Tokyo?" in request
     assert "get_time: Get the current time in a city." in request
+
+
+def ask_for_time(city: str, call_id: str) -> AIMessage:
+    """A model reply that asks for get_time, as Gemini would."""
+    call = ToolCall(name="get_time", args={"city": city}, id=call_id)
+    return AIMessage(content="", tool_calls=[call])
+
+
+MIDNIGHT_PLAN = Plan(
+    goal="Know how long is left before midnight in Tokyo",
+    steps=[
+        Step(description="Get the time in Tokyo"),
+        Step(description="Compute the time left before midnight"),
+    ],
+)
+
+
+def test_an_approved_plan_runs_its_steps_in_order() -> None:
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                MIDNIGHT_PLAN.model_dump_json(),
+                ask_for_time("Tokyo", "call_1"),  # step 1
+                "It is 23:10 in Tokyo.",
+                "50 minutes are left.",  # step 2
+            ]
+        )
+    )
+    agent = Agent(model, tools=[get_time])
+    runner = PlanRunner(agent)
+    runner.run("How long before midnight in Tokyo?")
+
+    answer = runner.approve_plan(True)
+
+    assert answer == "50 minutes are left."
+    # Step 1 ran its tool through the agent's graph.
+    assert model.received[2][-1].text == "23:10 in Tokyo"
+    # Step 2 starts from scratch: its prompt carries the goal, the plan and
+    # what step 1 found.
+    assert len(model.received[3]) == 1  # no message of step 1
+    step_two = model.received[3][-1].text
+    assert "Know how long is left before midnight in Tokyo" in step_two
+    assert "1. Get the time in Tokyo" in step_two
+    assert "It is 23:10 in Tokyo." in step_two
+    assert "Compute the time left before midnight" in step_two
+    # The steps never enter the chat's conversation.
+    assert agent.history == []

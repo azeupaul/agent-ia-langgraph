@@ -4,10 +4,11 @@ from dataclasses import dataclass
 from typing import Any, Self, TypedDict
 from uuid import uuid4
 
+from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, model_validator
 
 from agent_ia_langgraph.agent import Agent
@@ -95,9 +96,11 @@ class _PlanInput(TypedDict):
 
 
 class _PlanState(_PlanInput):
-    """The state of a plan's graph: the request and its plan."""
+    """The state of a plan's graph: the request, its plan and the results."""
 
     plan: Plan
+    results: list[str]
+    """The final message of each step done, in order."""
 
 
 class PlanRunner:
@@ -116,12 +119,15 @@ class PlanRunner:
         """
         self._agent = agent
         self._config: RunnableConfig = {}
+        self._executor = agent.as_subgraph()
         builder = StateGraph(_PlanState, input_schema=_PlanInput)
         builder.add_node("plan", self._plan)
         builder.add_node("review_plan", self._review_plan)
         builder.add_edge(START, "plan")
         builder.add_edge("plan", "review_plan")
-        builder.add_edge("review_plan", END)
+        builder.add_node("execute_step", self._execute_step)
+        builder.add_edge("review_plan", "execute_step")
+        builder.add_conditional_edges("execute_step", self._next)
         self._graph = builder.compile(checkpointer=InMemorySaver())
 
     def _plan(self, state: _PlanState) -> dict[str, Any]:
@@ -139,6 +145,51 @@ class PlanRunner:
         interrupt(state["plan"])
         return {}
 
+    def _execute_step(self, state: _PlanState) -> dict[str, Any]:
+        """Graph node: run the next step with the agent's graph.
+
+        The step starts from scratch, so its prompt carries the goal, the plan
+        and the results of the steps done. Nothing changes before the agent's
+        graph runs: if a tool call in it waits for approval, LangGraph runs
+        this node again on resume, and the agent's graph goes on where it
+        stopped.
+
+        Returns:
+            The update to merge into the state: the results with the new one.
+        """
+        results = state.get("results", [])
+        prompt = self._step_prompt(state["plan"], results)
+        output = self._executor.invoke({"messages": [HumanMessage(prompt)]})
+        return {"results": [*results, output["messages"][-1].text]}
+
+    @staticmethod
+    def _step_prompt(plan: Plan, results: list[str]) -> str:
+        """Return the message that asks for the next step of the plan.
+
+        Args:
+            plan: The plan being run.
+            results: The results of the steps done, in order.
+        """
+        steps = "\n".join(plan.lines())
+        done = "".join(
+            f"Result of step {number}: {result}\n"
+            for number, result in enumerate(results, start=1)
+        )
+        number = len(results) + 1
+        return (
+            f"We are following this plan to reach the goal: {plan.goal}\n"
+            f"{steps}\n\n{done}\n"
+            f"Do step {number} now, and only this step: "
+            f"{plan.steps[number - 1].description}"
+        )
+
+    @staticmethod
+    def _next(state: _PlanState) -> str:
+        """Conditional edge: go on with the next step, or end once all ran."""
+        if len(state["results"]) < len(state["plan"].steps):
+            return "execute_step"
+        return END
+
     def run(self, request: str) -> str | PlanReview:
         """Plan a request and pause for the user's approval.
 
@@ -155,3 +206,15 @@ class PlanRunner:
         if "__interrupt__" in result:
             return PlanReview(plan=result["__interrupt__"][0].value)
         return ""
+
+    def approve_plan(self, approved: bool) -> str | PlanReview:
+        """Answer the plan review: run the plan, or drop it.
+
+        Args:
+            approved: Whether the user approves the plan.
+
+        Returns:
+            The result of the last step.
+        """
+        result = self._graph.invoke(Command(resume=approved), self._config)
+        return str(result["results"][-1])
