@@ -2,7 +2,13 @@ import pytest
 from langchain_core.messages import AIMessage, ToolCall
 from langchain_core.tools import tool
 
-from agent_ia_langgraph.agent import Agent, ApprovalRequest, Reply
+from agent_ia_langgraph.agent import (
+    Agent,
+    ApprovalRequest,
+    Reply,
+    ToolDone,
+    ToolRequested,
+)
 from agent_ia_langgraph.planning import (
     Plan,
     PlanError,
@@ -244,4 +250,34 @@ def test_the_stream_shows_each_step_then_the_answer() -> None:
             result="50 minutes are left.",
         ),
         Reply(text="50 minutes are left before midnight in Tokyo."),
+    ]
+
+
+def test_the_stream_shows_the_tool_calls_of_a_step() -> None:
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                TOKYO_PLAN.model_dump_json(),
+                ask_for_time("Tokyo", "call_1"),
+                "It is 23:10 in Tokyo.",
+                answer("It is 23:10 in Tokyo."),
+            ]
+        )
+    )
+    runner = PlanRunner(Agent(model, tools=[get_time]))
+    runner.run("What time is it in Tokyo?")
+
+    events = list(runner.approve_plan_stream(True))
+
+    progress = [
+        event
+        for event in events
+        if isinstance(event, (StepStarted, StepResult, ToolRequested, ToolDone))
+    ]
+    # The step's tool calls come from the agent's graph, inside the step.
+    assert progress == [
+        StepStarted(number=1, description="Get the time in Tokyo"),
+        ToolRequested(name="get_time", args={"city": "Tokyo"}),
+        ToolDone(name="get_time", result="23:10 in Tokyo", failed=False),
+        StepResult(description="Get the time in Tokyo", result="It is 23:10 in Tokyo."),
     ]

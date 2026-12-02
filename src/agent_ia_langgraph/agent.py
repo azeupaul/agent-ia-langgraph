@@ -480,7 +480,7 @@ class Agent:
         self._cancel()
 
     @staticmethod
-    def _trace(
+    def trace(
         updates: dict[str, Any], numbers: Iterator[int]
     ) -> Iterator[ModelCalled | ToolRequested | ToolDone]:
         """Turn the updates of the graph's nodes into tool events.
@@ -563,7 +563,7 @@ class Agent:
                     if metadata["langgraph_node"] == "call_model" and chunk.text:
                         yield TextChunk(text=chunk.text)
                 elif part["type"] == "updates":
-                    yield from self._trace(part["data"], numbers)
+                    yield from self.trace(part["data"], numbers)
                 elif part["type"] == "custom":
                     yield part["data"]
         except BaseException:

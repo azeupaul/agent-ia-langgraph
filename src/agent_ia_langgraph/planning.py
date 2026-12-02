@@ -2,6 +2,7 @@
 
 from collections.abc import Collection, Generator
 from dataclasses import dataclass
+from itertools import count
 from typing import Any, Literal, Self, TypedDict
 from uuid import uuid4
 
@@ -13,7 +14,14 @@ from langgraph.graph import START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, model_validator
 
-from agent_ia_langgraph.agent import Agent, ApprovalRequest, Reply
+from agent_ia_langgraph.agent import (
+    Agent,
+    ApprovalRequest,
+    ModelCalled,
+    Reply,
+    ToolDone,
+    ToolRequested,
+)
 
 MAX_STEPS = 5
 """The most steps a plan may have, to keep plans short and cheap."""
@@ -293,21 +301,33 @@ class PlanRunner:
 
     def approve_plan_stream(
         self, approved: bool
-    ) -> Generator[StepStarted | StepResult | Reply]:
+    ) -> Generator[
+        StepStarted | StepResult | ModelCalled | ToolRequested | ToolDone | Reply
+    ]:
         """Answer the plan review, and yield the plan's progress as it comes.
 
         Args:
             approved: Whether the user approves the plan.
 
         Yields:
-            Each step as it starts and once it is done, then the final
-            answer. Nothing if the user drops the plan.
+            Each step as it starts and once it is done, with the model calls
+            and tool calls of the agent inside it, then the final answer.
+            Nothing if the user drops the plan.
         """
+        numbers = count(start=1)
         for part in self._graph.stream(
-            Command(resume=approved), self._config, stream_mode="custom", version="v2"
+            Command(resume=approved),
+            self._config,
+            stream_mode=["custom", "updates"],
+            subgraphs=True,
+            version="v2",
         ):
             if part["type"] == "custom":
                 yield part["data"]
+            elif part["type"] == "updates":
+                # The steps' updates come from the agent's graph, whose
+                # nodes the agent knows how to trace.
+                yield from self._agent.trace(part["data"], numbers)
         answer = self._graph.get_state(self._config).values.get("answer")
         if answer:
             yield Reply(answer)
