@@ -5,7 +5,7 @@ import math
 import operator
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 from zoneinfo import ZoneInfo
@@ -202,21 +202,40 @@ class NoteStore:
         return str(path)
 
 
-@tool(parse_docstring=True)
-def get_current_time(timezone: str) -> str:
-    """Get the current date and time in a given timezone.
+def utc_now() -> datetime:
+    """Return the current time in UTC: the real clock of the chat."""
+    return datetime.now(UTC)
 
-    Use it whenever the user asks for the time or date somewhere, since you
-    cannot know the current time otherwise.
 
-    Args:
-        timezone: IANA timezone name, e.g. "Africa/Douala". Use the timezone
-            of the main city if the user gives a country.
+class Clock:
+    """Tells the time to the model, from a clock the caller chooses.
 
-    Returns:
-        The current date and time in ISO 8601 format, with the UTC offset.
+    The chat reads the real clock; an evaluation fixes the time, so that the
+    expected answers are known in advance.
     """
-    return datetime.now(ZoneInfo(timezone)).isoformat()
+
+    def __init__(self, now: Callable[[], datetime]) -> None:
+        """Create a clock.
+
+        Args:
+            now: Gives the current time, with its timezone.
+        """
+        self._now = now
+
+    def get_current_time(self, timezone: str) -> str:
+        """Get the current date and time in a given timezone.
+
+        Use it whenever the user asks for the time or date somewhere, since you
+        cannot know the current time otherwise.
+
+        Args:
+            timezone: IANA timezone name, e.g. "Africa/Douala". Use the timezone
+                of the main city if the user gives a country.
+
+        Returns:
+            The current date and time in ISO 8601 format, with the UTC offset.
+        """
+        return self._now().astimezone(ZoneInfo(timezone)).isoformat()
 
 
 TOOLS_TO_CONFIRM = frozenset({"write_note"})
@@ -227,14 +246,23 @@ belongs here.
 """
 
 
-def build_tools(notes_dir: Path) -> tuple[BaseTool, ...]:
+def build_tools(
+    notes_dir: Path, now: Callable[[], datetime] = utc_now
+) -> tuple[BaseTool, ...]:
     """Build the tools the agent gives the model.
 
     Args:
         notes_dir: The folder where write_note saves the notes.
+        now: Gives the current time, with its timezone, to get_current_time.
+            The real clock by default.
 
     Returns:
         The tools, in the order the model sees them.
     """
     store = NoteStore(notes_dir)
-    return (get_current_time, calculate, tool(parse_docstring=True)(store.write_note))
+    clock = Clock(now)
+    return (
+        tool(parse_docstring=True)(clock.get_current_time),
+        calculate,
+        tool(parse_docstring=True)(store.write_note),
+    )
