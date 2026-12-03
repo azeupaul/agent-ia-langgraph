@@ -21,7 +21,7 @@ from agent_ia_langgraph.planning import (
     StepResult,
     StepStarted,
 )
-from tests.fakes import RecordingChatModel
+from tests.fakes import RecordingChatModel, costing
 
 
 @tool
@@ -352,18 +352,6 @@ def test_the_stream_shows_a_revised_plan() -> None:
         PlanRevised(steps=[Step(description="Find a museum to visit")]),
         StepStarted(number=2, description="Find a museum to visit"),
     ]
-
-
-def costing(text: str, input_tokens: int, output_tokens: int) -> AIMessage:
-    """A model reply with what it cost in tokens, as Gemini reports it."""
-    return AIMessage(
-        content=text,
-        usage_metadata={
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "total_tokens": input_tokens + output_tokens,
-        },
-    )
 
 
 def test_the_stream_counts_the_model_calls_of_the_plan_and_the_replans() -> None:

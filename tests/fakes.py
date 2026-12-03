@@ -9,7 +9,7 @@ from typing import Any, override
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolCall
 from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
@@ -140,3 +140,21 @@ class RecordingChatModel(GenericFakeChatModel):
         # their names so a test can check what the real model would be told.
         self.bound_tools = [tool.name for tool in tools if isinstance(tool, BaseTool)]
         return self
+
+
+def costing(
+    text: str,
+    input_tokens: int,
+    output_tokens: int,
+    tool_calls: Sequence[ToolCall] = (),
+) -> AIMessage:
+    """A model reply with what it cost in tokens, as Gemini reports it."""
+    return AIMessage(
+        content=text,
+        tool_calls=list(tool_calls),
+        usage_metadata={
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        },
+    )
