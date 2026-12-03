@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Literal, Self
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from agent_ia_langgraph.agent import (
     DEFAULT_SYSTEM_PROMPT,
@@ -27,6 +27,7 @@ from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 class Case(BaseModel):
     """A request to run with the agent, and how to grade what it does."""
 
+    model_config = ConfigDict(extra="forbid")
     name: str
     """A short id, unique in the cases file, shown in the report."""
     kind: Literal["chat", "plan"]
@@ -40,6 +41,15 @@ class _CasesFile(BaseModel):
 
     case: list[Case]
 
+    @model_validator(mode="after")
+    def _unique_names(self) -> Self:
+        """Check that each case has its own name, as the report shows them."""
+        names = [case.name for case in self.case]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"each case needs its own name: {', '.join(duplicates)}")
+        return self
+
 
 def load_cases(path: Path) -> list[Case]:
     """Read the cases of an evaluation from a TOML file.
@@ -52,7 +62,8 @@ def load_cases(path: Path) -> list[Case]:
 
     Raises:
         tomllib.TOMLDecodeError: If the file is not valid TOML.
-        pydantic.ValidationError: If a case is incomplete or invalid.
+        pydantic.ValidationError: If a case is incomplete or invalid, has a
+            field the cases do not know, or shares its name with another.
     """
     with path.open("rb") as file:
         return _CasesFile.model_validate(tomllib.load(file)).case

@@ -1,7 +1,9 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from langchain_core.messages import ToolCall
+from pydantic import ValidationError
 
 from agent_ia_langgraph.agent import ToolRequested
 from agent_ia_langgraph.evaluation import Case, Run, load_cases, run_case
@@ -155,3 +157,44 @@ request = "How long before midnight in Tokyo?"
             request="How long before midnight in Tokyo?",
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    ("cases", "message"),
+    [
+        (
+            """
+[[case]]
+name = "time-in-tokyo"
+kind = "chat"
+request = "What time is it in Tokyo?"
+expected_in_anwser = ["23:10"]
+""",
+            "expected_in_anwser",
+        ),
+        (
+            """
+[[case]]
+name = "time-in-tokyo"
+kind = "chat"
+request = "What time is it in Tokyo?"
+
+[[case]]
+name = "time-in-tokyo"
+kind = "plan"
+request = "What time is it in Tokyo?"
+""",
+            "time-in-tokyo",
+        ),
+    ],
+    ids=["unknown-field", "duplicate-name"],
+)
+def test_a_badly_written_cases_file_is_refused(
+    tmp_path: Path, cases: str, message: str
+) -> None:
+    cases_file = tmp_path / "cases.toml"
+    cases_file.write_text(cases, encoding="utf-8")
+
+    # Refused before any token is spent, with the culprit named.
+    with pytest.raises(ValidationError, match=message):
+        load_cases(cases_file)
