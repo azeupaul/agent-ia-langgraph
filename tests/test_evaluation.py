@@ -243,9 +243,14 @@ def test_the_answer_must_contain_each_expected_text() -> None:
 
     checks = grade(case, run)
 
-    # One check per expected text: the report shows which one is missing.
+    # One check per expected text: the report shows which one is missing,
+    # and the answer given instead.
     assert checks == [
-        Check(name="answer contains '50 minutes'", passed=False),
+        Check(
+            name="answer contains '50 minutes'",
+            passed=False,
+            detail="answer: 'It is 23:10 in Tokyo.'",
+        ),
         Check(name="answer contains 'Tokyo'", passed=True),
     ]
 

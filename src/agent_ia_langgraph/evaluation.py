@@ -240,6 +240,16 @@ class Check:
     name: str
     """What was checked, as the report shows it."""
     passed: bool
+    detail: str = ""
+    """What explains a failure, such as the answer given. Empty on success."""
+
+
+def _contains(text: str, answer: str) -> Check:
+    """Check that the answer contains the text, and show the answer if not."""
+    name = f"answer contains {text!r}"
+    if text in answer:
+        return Check(name, passed=True)
+    return Check(name, passed=False, detail=f"answer: {answer!r}")
 
 
 def grade(case: Case, run: Run) -> list[Check]:
@@ -252,10 +262,7 @@ def grade(case: Case, run: Run) -> list[Check]:
     Returns:
         One check per expectation of the case, in a stable order.
     """
-    answer = [
-        Check(name=f"answer contains {text!r}", passed=text in run.answer)
-        for text in case.expected_in_answer
-    ]
+    answer = [_contains(text, run.answer) for text in case.expected_in_answer]
     calls = [
         Check(name=call.label(), passed=call.found_in(run.tool_calls))
         for call in case.expected_calls
