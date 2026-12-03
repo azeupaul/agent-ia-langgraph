@@ -17,6 +17,7 @@ from agent_ia_langgraph.evaluation import (
     Run,
     StepVerdict,
     Verdict,
+    evaluate,
     grade,
     judge_plan,
     load_cases,
@@ -354,12 +355,14 @@ def test_the_summary_gives_each_check_its_pass_rate() -> None:
     answer = "answer contains '23:10'"
     judge = "judge: every step of the plan is useful"
     graded = [
-        Graded(answered("23:10"), [Check(answer, True), Check(judge, True)]),
+        Graded(1, answered("23:10"), [Check(answer, True), Check(judge, True)]),
         Graded(
+            2,
             answered("11:10 PM"),
             [Check(answer, False, "answer: '11:10 PM'"), Check(judge, True)],
         ),
         Graded(
+            3,
             answered("23:10"),
             [Check(answer, True), Check(judge, False, "useless: 2. Write it")],
         ),
@@ -386,6 +389,7 @@ def test_the_summary_gives_each_check_its_pass_rate() -> None:
 def test_the_summary_gives_the_mean_cost_of_a_run() -> None:
     graded = [
         Graded(
+            1,
             Run(
                 answer="",
                 tool_calls=[],
@@ -396,6 +400,7 @@ def test_the_summary_gives_the_mean_cost_of_a_run() -> None:
             [],
         ),
         Graded(
+            2,
             Run(
                 answer="",
                 tool_calls=[],
@@ -406,6 +411,7 @@ def test_the_summary_gives_the_mean_cost_of_a_run() -> None:
             [],
         ),
         Graded(
+            3,
             Run(
                 answer="",
                 tool_calls=[],
@@ -536,3 +542,47 @@ def test_the_judge_is_not_called_for_a_chat_case() -> None:
     # A chat case has no plan: judging it would cost a call for nothing.
     assert checks == []
     assert judge.received == []
+
+
+def test_a_run_that_raises_is_an_error_not_a_failure() -> None:
+    call = ToolCall(
+        name="get_current_time", args={"timezone": "Asia/Tokyo"}, id="call_1"
+    )
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                costing("", 500, 20, tool_calls=[call]),
+                costing("It is 11:10 PM in Tokyo.", 600, 15),
+            ]
+        ),
+        failure=RuntimeError("503 UNAVAILABLE"),
+        fail_from_call=1,  # the first run only
+        fail_until_call=1,
+    )
+    case = Case(
+        name="time-tokyo",
+        kind="chat",
+        request="What time is it in Tokyo?",
+        expected_in_answer=["23:10"],
+    )
+
+    summary = evaluate(case, model, 2, fixed_now)
+
+    # An API outage is not a fault of the agent: the evaluation goes on, the
+    # rates count the runs that ended, and the error is shown apart. The
+    # failures keep the number of their run.
+    assert summary == CaseSummary(
+        name="time-tokyo",
+        runs=1,
+        checks=[
+            CheckRate(
+                name="answer contains '23:10'",
+                passed=0,
+                failures=["run 2: answer: 'It is 11:10 PM in Tokyo.'"],
+            )
+        ],
+        mean_model_calls=2,
+        mean_input_tokens=1100,
+        mean_output_tokens=35,
+        errors=["run 1: 503 UNAVAILABLE"],
+    )

@@ -1,7 +1,7 @@
 """Evaluation: run cases with the real agent and record what it did."""
 
 import tomllib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -310,6 +310,8 @@ class CaseSummary:
     """The mean number of model calls of a run."""
     mean_input_tokens: float
     mean_output_tokens: float
+    errors: list[str] = field(default_factory=list)
+    """The runs that raised an error, such as an API outage, with the error."""
 
     def to_markdown(self) -> str:
         """Return the section of the case in the report.
@@ -342,17 +344,22 @@ class CaseSummary:
 class Graded:
     """A run with its checks, from the code and from the judge."""
 
+    number: int
+    """The number of the run, from 1, as the report shows it."""
     run: Run
     checks: list[Check]
     """The checks of the run, in the same order for every run of a case."""
 
 
-def summarize(name: str, graded: list[Graded]) -> CaseSummary:
+def summarize(
+    name: str, graded: list[Graded], errors: Sequence[str] = ()
+) -> CaseSummary:
     """Count how often each check held over the runs of a case.
 
     Args:
         name: The name of the case.
         graded: The runs of the case, each with its checks.
+        errors: The runs that raised an error, kept apart from the rates.
 
     Returns:
         The number of runs, for each check the number of runs it held on,
@@ -369,8 +376,8 @@ def summarize(name: str, graded: list[Graded]) -> CaseSummary:
                 name=column[0].name,
                 passed=sum(c.passed for c in column),
                 failures=[
-                    f"run {number}: {check.detail}"
-                    for number, check in enumerate(column, 1)
+                    f"run {one.number}: {check.detail}"
+                    for one, check in zip(graded, column, strict=True)
                     if not check.passed
                 ],
             )
@@ -379,6 +386,7 @@ def summarize(name: str, graded: list[Graded]) -> CaseSummary:
         mean_model_calls=fmean(run.model_calls for run in runs),
         mean_input_tokens=fmean(run.input_tokens for run in runs),
         mean_output_tokens=fmean(run.output_tokens for run in runs),
+        errors=list(errors),
     )
 
 
@@ -459,3 +467,37 @@ def judge_plan(case: Case, run: Run, judge: BaseChatModel) -> list[Check]:
     if not useless:
         return [Check(name, passed=True)]
     return [Check(name, passed=False, detail=f"useless: {'; '.join(useless)}")]
+
+
+def evaluate(
+    case: Case, model: BaseChatModel, runs: int, now: Callable[[], datetime]
+) -> CaseSummary:
+    """Run a case several times, grade each run, and sum up the results.
+
+    The same model answers and judges the plans. A run that raises an error,
+    such as an API outage, is not a fault of the agent: it is kept apart, and
+    the evaluation goes on.
+
+    Args:
+        case: The case to run.
+        model: The chat model of the agent and of the judge.
+        runs: How many times to run the case.
+        now: The clock of get_current_time.
+
+    Returns:
+        The pass rate of each check over the runs that ended, the mean cost
+        of a run, and the errors.
+    """
+    graded: list[Graded] = []
+    errors: list[str] = []
+    for number in range(1, runs + 1):
+        print(f"{case.name}: run {number}/{runs}", flush=True)
+        try:
+            run = run_case(case, model, now)
+            checks = grade(case, run) + judge_plan(case, run, model)
+        except Exception as error:
+            print(f"{case.name}: run {number} raised {error}", flush=True)
+            errors.append(f"run {number}: {error}")
+            continue
+        graded.append(Graded(number, run, checks))
+    return summarize(case.name, graded, errors)
