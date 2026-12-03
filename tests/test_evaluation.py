@@ -586,3 +586,20 @@ def test_a_run_that_raises_is_an_error_not_a_failure() -> None:
         mean_output_tokens=35,
         errors=["run 1: 503 UNAVAILABLE"],
     )
+
+
+def test_a_case_whose_runs_all_raise_still_has_a_summary() -> None:
+    errors = ["run 1: 503 UNAVAILABLE", "run 2: 503 UNAVAILABLE"]
+
+    summary = summarize("time-tokyo", [], errors)
+
+    # The other cases of the evaluation must still get their report.
+    assert summary == CaseSummary(
+        name="time-tokyo",
+        runs=0,
+        checks=[],
+        mean_model_calls=0,
+        mean_input_tokens=0,
+        mean_output_tokens=0,
+        errors=errors,
+    )

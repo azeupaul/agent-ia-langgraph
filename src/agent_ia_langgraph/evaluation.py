@@ -365,6 +365,9 @@ def summarize(
         The number of runs, for each check the number of runs it held on,
         and the mean cost of a run.
     """
+    if not graded:
+        # Every run raised: nothing to count, but the report must go on.
+        return CaseSummary(name, 0, [], 0, 0, 0, list(errors))
     runs = [one.run for one in graded]
     # One row of checks per run; zip turns them into one column per check.
     columns = zip(*(one.checks for one in graded), strict=True)
