@@ -12,6 +12,7 @@ from agent_ia_langgraph.evaluation import (
     Check,
     CheckRate,
     ExpectedCall,
+    Graded,
     Report,
     Run,
     StepVerdict,
@@ -331,28 +332,22 @@ def answered(text: str) -> Run:
 
 
 def test_the_summary_gives_each_check_its_pass_rate() -> None:
-    case = Case(
-        name="time-in-tokyo",
-        kind="chat",
-        request="What time is it in Tokyo?",
-        expected_in_answer=["23:10", "Tokyo"],
-    )
-    runs = [
-        answered("It is 23:10 in Tokyo."),
-        answered("It is 11:10 PM in Tokyo."),
-        answered("In Tokyo, it is 23:10."),
+    answer = "answer contains '23:10'"
+    judge = "judge: every step of the plan is useful"
+    graded = [
+        Graded(answered("23:10"), [Check(answer, True), Check(judge, True)]),
+        Graded(answered("11:10 PM"), [Check(answer, False), Check(judge, True)]),
+        Graded(answered("23:10"), [Check(answer, True), Check(judge, False)]),
     ]
 
-    summary = summarize(case, runs)
+    summary = summarize("plan-tokyo", graded)
 
-    # The model does not answer twice the same: a rate, not a verdict.
+    # The model does not answer twice the same: a rate, not a verdict. The
+    # checks come from the code and from the judge alike.
     assert summary == CaseSummary(
-        name="time-in-tokyo",
+        name="plan-tokyo",
         runs=3,
-        checks=[
-            CheckRate(name="answer contains '23:10'", passed=2),
-            CheckRate(name="answer contains 'Tokyo'", passed=3),
-        ],
+        checks=[CheckRate(name=answer, passed=2), CheckRate(name=judge, passed=2)],
         mean_model_calls=2,
         mean_input_tokens=1000,
         mean_output_tokens=50,
@@ -360,20 +355,40 @@ def test_the_summary_gives_each_check_its_pass_rate() -> None:
 
 
 def test_the_summary_gives_the_mean_cost_of_a_run() -> None:
-    case = Case(name="time-in-tokyo", kind="chat", request="What time is it?")
-    runs = [
-        Run(
-            answer="", tool_calls=[], model_calls=2, input_tokens=1000, output_tokens=40
+    graded = [
+        Graded(
+            Run(
+                answer="",
+                tool_calls=[],
+                model_calls=2,
+                input_tokens=1000,
+                output_tokens=40,
+            ),
+            [],
         ),
-        Run(
-            answer="", tool_calls=[], model_calls=4, input_tokens=2000, output_tokens=50
+        Graded(
+            Run(
+                answer="",
+                tool_calls=[],
+                model_calls=4,
+                input_tokens=2000,
+                output_tokens=50,
+            ),
+            [],
         ),
-        Run(
-            answer="", tool_calls=[], model_calls=6, input_tokens=3000, output_tokens=90
+        Graded(
+            Run(
+                answer="",
+                tool_calls=[],
+                model_calls=6,
+                input_tokens=3000,
+                output_tokens=90,
+            ),
+            [],
         ),
     ]
 
-    summary = summarize(case, runs)
+    summary = summarize("time-in-tokyo", graded)
 
     # The cost to compare before and after a change of the prompts.
     assert summary.mean_model_calls == 4

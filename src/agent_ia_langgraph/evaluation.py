@@ -309,22 +309,32 @@ class CaseSummary:
         )
 
 
-def summarize(case: Case, runs: list[Run]) -> CaseSummary:
-    """Grade the runs of a case, and count how often each check held.
+@dataclass(frozen=True)
+class Graded:
+    """A run with its checks, from the code and from the judge."""
+
+    run: Run
+    checks: list[Check]
+    """The checks of the run, in the same order for every run of a case."""
+
+
+def summarize(name: str, graded: list[Graded]) -> CaseSummary:
+    """Count how often each check held over the runs of a case.
 
     Args:
-        case: The case, with what it expects.
-        runs: The runs of the case, all graded the same way.
+        name: The name of the case.
+        graded: The runs of the case, each with its checks.
 
     Returns:
         The number of runs, for each check the number of runs it held on,
         and the mean cost of a run.
     """
+    runs = [one.run for one in graded]
     # One row of checks per run; zip turns them into one column per check.
-    columns = zip(*(grade(case, run) for run in runs), strict=True)
+    columns = zip(*(one.checks for one in graded), strict=True)
     return CaseSummary(
-        name=case.name,
-        runs=len(runs),
+        name=name,
+        runs=len(graded),
         checks=[
             CheckRate(name=column[0].name, passed=sum(c.passed for c in column))
             for column in columns
