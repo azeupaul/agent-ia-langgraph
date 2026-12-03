@@ -450,3 +450,14 @@ def test_the_judge_says_whether_every_step_of_the_plan_is_useful() -> None:
     request = judge.received[0][-1].text
     assert "What time is it in Tokyo?" in request
     assert "2. Write the final answer" in request
+
+
+def test_the_judge_is_not_called_for_a_chat_case() -> None:
+    judge = RecordingChatModel(messages=iter([]))  # any call would fail
+    case = Case(name="time-in-tokyo", kind="chat", request="What time is it?")
+
+    checks = judge_plan(case, answered("It is 23:10."), judge)
+
+    # A chat case has no plan: judging it would cost a call for nothing.
+    assert checks == []
+    assert judge.received == []
