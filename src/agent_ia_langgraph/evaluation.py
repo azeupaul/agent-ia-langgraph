@@ -3,7 +3,7 @@
 import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from statistics import fmean
 from tempfile import TemporaryDirectory
@@ -294,6 +294,20 @@ class CaseSummary:
     mean_input_tokens: float
     mean_output_tokens: float
 
+    def to_markdown(self) -> str:
+        """Return the section of the case in the report: its checks and cost."""
+        rows = "".join(
+            f"| {check.name} | {check.passed}/{self.runs} |\n" for check in self.checks
+        )
+        return (
+            f"## {self.name}\n\n"
+            "| Check | Passed |\n|---|---|\n"
+            f"{rows}\n"
+            f"Mean cost of a run: {self.mean_model_calls:.1f} model calls, "
+            f"{self.mean_input_tokens:.0f} tokens in, "
+            f"{self.mean_output_tokens:.0f} out.\n"
+        )
+
 
 def summarize(case: Case, runs: list[Run]) -> CaseSummary:
     """Grade the runs of a case, and count how often each check held.
@@ -319,3 +333,19 @@ def summarize(case: Case, runs: list[Run]) -> CaseSummary:
         mean_input_tokens=fmean(run.input_tokens for run in runs),
         mean_output_tokens=fmean(run.output_tokens for run in runs),
     )
+
+
+@dataclass(frozen=True)
+class Report:
+    """The results of an evaluation, dated, with the model that answered."""
+
+    day: date
+    """The day the evaluation ran."""
+    model: str
+    """The chat model that answered, such as "gemini-3.5-flash-lite"."""
+    cases: list[CaseSummary]
+
+    def to_markdown(self) -> str:
+        """Return the report in Markdown, one section per case."""
+        header = f"# Evaluation results\n\n{self.day.isoformat()} · {self.model}\n"
+        return "\n".join([header, *(case.to_markdown() for case in self.cases)])

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -12,6 +12,7 @@ from agent_ia_langgraph.evaluation import (
     Check,
     CheckRate,
     ExpectedCall,
+    Report,
     Run,
     grade,
     load_cases,
@@ -375,3 +376,43 @@ def test_the_summary_gives_the_mean_cost_of_a_run() -> None:
     assert summary.mean_model_calls == 4
     assert summary.mean_input_tokens == 2000
     assert summary.mean_output_tokens == 60
+
+
+def test_the_report_is_written_in_markdown() -> None:
+    report = Report(
+        day=date(2026, 12, 3),
+        model="gemini-3.5-flash-lite",
+        cases=[
+            CaseSummary(
+                name="time-in-tokyo",
+                runs=5,
+                checks=[
+                    CheckRate(name="answer contains '23:10'", passed=5),
+                    CheckRate(
+                        name="calls get_current_time(timezone='Asia/Tokyo')", passed=4
+                    ),
+                ],
+                mean_model_calls=2,
+                mean_input_tokens=1100,
+                mean_output_tokens=35.4,
+            ),
+        ],
+    )
+
+    # Dated, with the model: a figure always comes with what it covers.
+    assert (
+        report.to_markdown()
+        == """# Evaluation results
+
+2026-12-03 · gemini-3.5-flash-lite
+
+## time-in-tokyo
+
+| Check | Passed |
+|---|---|
+| answer contains '23:10' | 5/5 |
+| calls get_current_time(timezone='Asia/Tokyo') | 4/5 |
+
+Mean cost of a run: 2.0 model calls, 1100 tokens in, 35 out.
+"""
+    )
