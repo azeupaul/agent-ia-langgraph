@@ -571,3 +571,53 @@ def load_judge_cases(path: Path) -> list[JudgeCase]:
     """
     with path.open("rb") as file:
         return _JudgeCasesFile.model_validate(tomllib.load(file)).plan
+
+
+@dataclass(frozen=True)
+class JudgeAgreement:
+    """How often the judge agreed with a person on a plan."""
+
+    name: str
+    runs: int
+    """The number of times the judge judged the plan."""
+    agreed: int
+    """The number of times it gave the verdict of the person."""
+    disagreements: list[str] = field(default_factory=list)
+    """What explains each disagreement, with the run it happened on."""
+
+
+def check_judge(plan: JudgeCase, judge: BaseChatModel, runs: int) -> JudgeAgreement:
+    """Have the judge judge a plan written by hand, and compare with a person.
+
+    Args:
+        plan: The plan, with the verdict of a person.
+        judge: The chat model that judges.
+        runs: How many times to judge the plan.
+
+    Returns:
+        How often the judge agreed, and what explains each disagreement: the
+        reason of the judge when it rejects a useful step, the reason of the
+        person when it misses a useless one.
+    """
+    case = Case(name=plan.name, kind="plan", request=plan.request)
+    run = Run(
+        answer="",
+        tool_calls=[],
+        model_calls=0,
+        input_tokens=0,
+        output_tokens=0,
+        plan=plan.steps,
+    )
+    agreed = 0
+    disagreements: list[str] = []
+    for number in range(1, runs + 1):
+        [check] = judge_plan(case, run, judge)
+        if check.passed == plan.every_step_useful:
+            agreed += 1
+        elif check.passed:
+            disagreements.append(
+                f"run {number}: the judge found every step useful, while: {plan.why}"
+            )
+        else:
+            disagreements.append(f"run {number}: {check.detail}")
+    return JudgeAgreement(plan.name, runs, agreed, disagreements)

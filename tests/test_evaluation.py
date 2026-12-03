@@ -13,11 +13,13 @@ from agent_ia_langgraph.evaluation import (
     CheckRate,
     ExpectedCall,
     Graded,
+    JudgeAgreement,
     JudgeCase,
     Report,
     Run,
     StepVerdict,
     Verdict,
+    check_judge,
     evaluate,
     grade,
     judge_plan,
@@ -716,3 +718,51 @@ why = "Step 2 only writes the answer."
             why="Step 2 only writes the answer.",
         )
     ]
+
+
+USEFUL = StepVerdict(useful=True, reason="Needed.")
+ONLY_ANSWERS = StepVerdict(useful=False, reason="It only writes the answer.")
+
+
+@pytest.mark.parametrize(
+    ("every_step_useful", "verdicts", "disagreement"),
+    [
+        (
+            False,
+            [[USEFUL, ONLY_ANSWERS], [USEFUL, USEFUL], [USEFUL, ONLY_ANSWERS]],
+            "run 2: the judge found every step useful, while: Step 2 only writes "
+            "the answer.",
+        ),
+        (
+            True,
+            [[USEFUL, USEFUL], [USEFUL, ONLY_ANSWERS], [USEFUL, USEFUL]],
+            "run 2: useless: 2. Rédiger la réponse finale. (It only writes the "
+            "answer.)",
+        ),
+    ],
+    ids=["missed-a-useless-step", "rejected-a-useful-step"],
+)
+def test_the_judge_is_checked_against_the_verdict_of_a_person(
+    every_step_useful: bool,
+    verdicts: list[list[StepVerdict]],
+    disagreement: str,
+) -> None:
+    plan = JudgeCase(
+        name="final-answer-step",
+        request="Quelle heure est-il à Tokyo ?",
+        steps=["Obtenir l'heure à Tokyo.", "Rédiger la réponse finale."],
+        every_step_useful=every_step_useful,
+        why="Step 2 only writes the answer.",
+    )
+    judge = RecordingChatModel(
+        messages=iter(Verdict(steps=steps).model_dump_json() for steps in verdicts)
+    )
+
+    agreement = check_judge(plan, judge, 3)
+
+    # A judge that accepts everything, or rejects everything, disagrees with
+    # the person on half of the plans. Each disagreement says what the judge
+    # saw, or what it missed.
+    assert agreement == JudgeAgreement(
+        name="final-answer-step", runs=3, agreed=2, disagreements=[disagreement]
+    )
