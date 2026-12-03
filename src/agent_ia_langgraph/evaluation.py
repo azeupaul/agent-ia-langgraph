@@ -268,3 +268,45 @@ def grade(case: Case, run: Run) -> list[Check]:
             )
         )
     return checks
+
+
+@dataclass(frozen=True)
+class CheckRate:
+    """How often a check held over the runs of a case."""
+
+    name: str
+    passed: int
+    """The number of runs on which the check held."""
+
+
+@dataclass(frozen=True)
+class CaseSummary:
+    """The results of a case over several runs, for the report."""
+
+    name: str
+    runs: int
+    """The number of runs of the case."""
+    checks: list[CheckRate]
+    """The checks of the case, in the order of grade."""
+
+
+def summarize(case: Case, runs: list[Run]) -> CaseSummary:
+    """Grade the runs of a case, and count how often each check held.
+
+    Args:
+        case: The case, with what it expects.
+        runs: The runs of the case, all graded the same way.
+
+    Returns:
+        The number of runs, and for each check the number of runs it held on.
+    """
+    # One row of checks per run; zip turns them into one column per check.
+    columns = zip(*(grade(case, run) for run in runs), strict=True)
+    return CaseSummary(
+        name=case.name,
+        runs=len(runs),
+        checks=[
+            CheckRate(name=column[0].name, passed=sum(c.passed for c in column))
+            for column in columns
+        ],
+    )

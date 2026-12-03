@@ -8,12 +8,15 @@ from pydantic import ValidationError
 from agent_ia_langgraph.agent import ToolRequested
 from agent_ia_langgraph.evaluation import (
     Case,
+    CaseSummary,
     Check,
+    CheckRate,
     ExpectedCall,
     Run,
     grade,
     load_cases,
     run_case,
+    summarize,
 )
 from agent_ia_langgraph.planning import Plan, Replan, Step
 from tests.fakes import RecordingChatModel, costing
@@ -310,3 +313,40 @@ def test_a_plan_must_not_have_more_steps_than_needed(
     # The plan as proposed is graded: a step the replanner drops still cost
     # a call, and shows a planner that pads its plans.
     assert checks == [Check(name="plan has at most 1 step(s)", passed=passed)]
+
+
+def answered(text: str) -> Run:
+    """A run that gave this answer, at the same cost as any other."""
+    return Run(
+        answer=text,
+        tool_calls=[],
+        model_calls=2,
+        input_tokens=1000,
+        output_tokens=50,
+    )
+
+
+def test_the_summary_gives_each_check_its_pass_rate() -> None:
+    case = Case(
+        name="time-in-tokyo",
+        kind="chat",
+        request="What time is it in Tokyo?",
+        expected_in_answer=["23:10", "Tokyo"],
+    )
+    runs = [
+        answered("It is 23:10 in Tokyo."),
+        answered("It is 11:10 PM in Tokyo."),
+        answered("In Tokyo, it is 23:10."),
+    ]
+
+    summary = summarize(case, runs)
+
+    # The model does not answer twice the same: a rate, not a verdict.
+    assert summary == CaseSummary(
+        name="time-in-tokyo",
+        runs=3,
+        checks=[
+            CheckRate(name="answer contains '23:10'", passed=2),
+            CheckRate(name="answer contains 'Tokyo'", passed=3),
+        ],
+    )
