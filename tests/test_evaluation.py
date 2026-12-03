@@ -436,17 +436,29 @@ def test_the_report_is_written_in_markdown() -> None:
                 checks=[
                     CheckRate(name="answer contains '23:10'", passed=5),
                     CheckRate(
-                        name="calls get_current_time(timezone='Asia/Tokyo')", passed=4
+                        name="calls get_current_time(timezone='Asia/Tokyo')",
+                        passed=4,
+                        failures=["run 3: calls: none"],
                     ),
                 ],
                 mean_model_calls=2,
                 mean_input_tokens=1100,
                 mean_output_tokens=35.4,
             ),
+            CaseSummary(
+                name="calculation",
+                runs=5,
+                checks=[CheckRate(name="answer contains '391'", passed=5)],
+                mean_model_calls=2,
+                mean_input_tokens=1059,
+                mean_output_tokens=31,
+            ),
         ],
     )
 
-    # Dated, with the model: a figure always comes with what it covers.
+    # Dated, with the model: a figure always comes with what it covers. The
+    # failures are listed under their case, and a case without any keeps a
+    # short section.
     assert (
         report.to_markdown()
         == """# Evaluation results
@@ -460,7 +472,19 @@ def test_the_report_is_written_in_markdown() -> None:
 | answer contains '23:10' | 5/5 |
 | calls get_current_time(timezone='Asia/Tokyo') | 4/5 |
 
+Failures:
+
+- calls get_current_time(timezone='Asia/Tokyo'), run 3: calls: none
+
 Mean cost of a run: 2.0 model calls, 1100 tokens in, 35 out.
+
+## calculation
+
+| Check | Passed |
+|---|---|
+| answer contains '391' | 5/5 |
+
+Mean cost of a run: 2.0 model calls, 1059 tokens in, 31 out.
 """
     )
 
