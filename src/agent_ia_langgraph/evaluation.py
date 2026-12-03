@@ -676,5 +676,14 @@ def select_cases(cases: list[Case], names: Collection[str]) -> list[Case]:
 
     Returns:
         The named cases, in the order of the file.
+
+    Raises:
+        ValueError: If a name matches no case: a typo would run nothing.
     """
+    known = [case.name for case in cases]
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise ValueError(
+            f"unknown case: {', '.join(unknown)} (known: {', '.join(known)})"
+        )
     return [case for case in cases if case.name in names]

@@ -826,3 +826,11 @@ def test_only_the_named_cases_are_kept() -> None:
 
     # In the order of the file: rerunning a case or two spares the daily quota.
     assert [case.name for case in selected] == ["time-tokyo", "note"]
+
+
+def test_an_unknown_case_name_is_refused() -> None:
+    cases = [Case(name="time-tokyo", kind="chat", request="What time is it?")]
+
+    # A typo would run an empty evaluation, with no sign of it.
+    with pytest.raises(ValueError, match="unknown case: time-tokio"):
+        select_cases(cases, ["time-tokio"])
