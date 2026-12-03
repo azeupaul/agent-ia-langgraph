@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -24,6 +24,41 @@ from agent_ia_langgraph.planning import PlanEvent, PlanReview, PlanRunner
 from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 
+class ExpectedCall(BaseModel):
+    """A tool call the agent should make, with the arguments that matter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    """The name of the tool, such as "get_current_time"."""
+    args: dict[str, Any] = {}
+    """The arguments that must have these values. The others are free."""
+
+    def label(self) -> str:
+        """Return the call as the report shows it, such as calls f(x='a')."""
+        arguments = ", ".join(f"{key}={value!r}" for key, value in self.args.items())
+        return f"calls {self.name}({arguments})"
+
+    def found_in(self, tool_calls: list[ToolRequested]) -> bool:
+        """Return whether one of the calls matches this one.
+
+        A call matches when it has the same name and, at least, the expected
+        arguments with their values. Extra arguments and extra calls are not
+        faults, and the order does not matter.
+
+        Args:
+            tool_calls: The trajectory of a run.
+        """
+        return any(
+            call.name == self.name
+            and all(
+                key in call.args and call.args[key] == value
+                for key, value in self.args.items()
+            )
+            for call in tool_calls
+        )
+
+
 class Case(BaseModel):
     """A request to run with the agent, and how to grade what it does."""
 
@@ -36,6 +71,8 @@ class Case(BaseModel):
     """What the user asks, word for word."""
     expected_in_answer: list[str] = []
     """Texts the answer must contain, exactly, such as "23:10"."""
+    expected_calls: list[ExpectedCall] = []
+    """Tool calls the agent should make, in any order."""
 
 
 class _CasesFile(BaseModel):
@@ -204,7 +241,12 @@ def grade(case: Case, run: Run) -> list[Check]:
     Returns:
         One check per expectation of the case, in a stable order.
     """
-    return [
+    answer = [
         Check(name=f"answer contains {text!r}", passed=text in run.answer)
         for text in case.expected_in_answer
     ]
+    calls = [
+        Check(name=call.label(), passed=call.found_in(run.tool_calls))
+        for call in case.expected_calls
+    ]
+    return answer + calls

@@ -9,6 +9,7 @@ from agent_ia_langgraph.agent import ToolRequested
 from agent_ia_langgraph.evaluation import (
     Case,
     Check,
+    ExpectedCall,
     Run,
     grade,
     load_cases,
@@ -228,4 +229,41 @@ def test_the_answer_must_contain_each_expected_text() -> None:
     assert checks == [
         Check(name="answer contains '50 minutes'", passed=False),
         Check(name="answer contains 'Tokyo'", passed=True),
+    ]
+
+
+def test_each_expected_call_must_be_in_the_trajectory() -> None:
+    case = Case(
+        name="midnight-note",
+        kind="chat",
+        request="Note how long is left before midnight in Tokyo and in Douala.",
+        expected_calls=[
+            ExpectedCall(name="get_current_time", args={"timezone": "Asia/Tokyo"}),
+            ExpectedCall(name="get_current_time", args={"timezone": "Africa/Douala"}),
+            ExpectedCall(name="write_note", args={"title": "Midnight"}),
+        ],
+    )
+    run = Run(
+        answer="Noted.",
+        tool_calls=[
+            ToolRequested(name="get_current_time", args={"timezone": "Asia/Tokyo"}),
+            ToolRequested(name="calculate", args={"expression": "24 * 60 - 1390"}),
+            ToolRequested(
+                name="write_note", args={"title": "Midnight", "content": "50 minutes."}
+            ),
+        ],
+        model_calls=3,
+        input_tokens=1500,
+        output_tokens=60,
+    )
+
+    checks = grade(case, run)
+
+    # An expected call is found with at least its expected arguments, in any
+    # order: the content of the note is the model's to write, and an extra
+    # call, such as calculate, is not a fault.
+    assert checks == [
+        Check(name="calls get_current_time(timezone='Asia/Tokyo')", passed=True),
+        Check(name="calls get_current_time(timezone='Africa/Douala')", passed=False),
+        Check(name="calls write_note(title='Midnight')", passed=True),
     ]
