@@ -1,9 +1,16 @@
+from datetime import UTC, datetime
+
 from langchain_core.messages import ToolCall
 
 from agent_ia_langgraph.agent import ToolRequested
 from agent_ia_langgraph.evaluation import Case, Run, run_case
 from agent_ia_langgraph.planning import Plan, Replan, Step
 from tests.fakes import RecordingChatModel, costing
+
+
+def fixed_now() -> datetime:
+    """The clock of the evaluation: 23:10 in Tokyo."""
+    return datetime(2026, 12, 2, 14, 10, tzinfo=UTC)
 
 
 def test_a_chat_case_records_the_answer_the_tool_calls_and_the_cost() -> None:
@@ -20,7 +27,7 @@ def test_a_chat_case_records_the_answer_the_tool_calls_and_the_cost() -> None:
     )
     case = Case(name="time-in-tokyo", kind="chat", request="What time is it in Tokyo?")
 
-    run = run_case(case, model)
+    run = run_case(case, model, fixed_now)
 
     # The real agent ran, with the real tools: the run keeps what the grading
     # needs, the answer, the calls the model asked for, and the whole cost.
@@ -51,7 +58,7 @@ def test_the_tool_calls_waiting_for_approval_are_approved() -> None:
     )
     case = Case(name="note", kind="chat", request="Note the meeting on Thursday.")
 
-    run = run_case(case, model)
+    run = run_case(case, model, fixed_now)
 
     # An evaluation has nobody to ask: it approves, and the note is written.
     assert model.received[1][-1].text.endswith("Meeting.md")
@@ -84,7 +91,7 @@ def test_a_plan_case_approves_the_plan_and_records_its_steps() -> None:
     )
     case = Case(name="plan-tokyo", kind="plan", request="What time is it in Tokyo?")
 
-    run = run_case(case, model)
+    run = run_case(case, model, fixed_now)
 
     # The plan as proposed, before any revision: what the grading of the
     # planner reads. The cost counts the plan and the replans too.
@@ -98,3 +105,23 @@ def test_a_plan_case_approves_the_plan_and_records_its_steps() -> None:
         output_tokens=100,
         plan=["Get the time in Tokyo"],
     )
+
+
+def test_the_tools_read_the_clock_of_the_evaluation() -> None:
+    call = ToolCall(
+        name="get_current_time", args={"timezone": "Asia/Tokyo"}, id="call_1"
+    )
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                costing("", 500, 20, tool_calls=[call]),
+                costing("It is 23:10 in Tokyo.", 600, 15),
+            ]
+        )
+    )
+    case = Case(name="time-in-tokyo", kind="chat", request="What time is it in Tokyo?")
+
+    run_case(case, model, fixed_now)
+
+    # The model gets the fixed time: the expected answers can be written once.
+    assert model.received[1][-1].text == "2026-12-02T23:10:00+09:00"

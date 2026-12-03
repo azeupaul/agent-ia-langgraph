@@ -1,7 +1,8 @@
 """Evaluation: run cases with the real agent and record what it did."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -104,7 +105,7 @@ def _approve_all(request: ApprovalRequest) -> set[str]:
     return {call["id"] for call in request.calls if call["id"] is not None}
 
 
-def run_case(case: Case, model: BaseChatModel) -> Run:
+def run_case(case: Case, model: BaseChatModel, now: Callable[[], datetime]) -> Run:
     """Run a case once with the real agent, and record what it did.
 
     The agent has the chat's tools and system prompt. The notes it writes go
@@ -115,6 +116,8 @@ def run_case(case: Case, model: BaseChatModel) -> Run:
     Args:
         case: The case to run, as a chat turn or as a plan.
         model: The chat model that answers: Gemini, or a fake in the tests.
+        now: The clock of get_current_time, fixed so that the expected
+            answers are known in advance.
 
     Returns:
         The answer, the tool calls in order, the cost of the run, and the
@@ -124,7 +127,7 @@ def run_case(case: Case, model: BaseChatModel) -> Run:
     with TemporaryDirectory() as notes_dir:
         agent = Agent(
             model,
-            tools=build_tools(Path(notes_dir)),
+            tools=build_tools(Path(notes_dir), now),
             confirm_tools=TOOLS_TO_CONFIRM,
             system_prompt=DEFAULT_SYSTEM_PROMPT,
         )
