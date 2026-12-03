@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
+from pathlib import Path
 
 from langchain_core.messages import ToolCall
 
 from agent_ia_langgraph.agent import ToolRequested
-from agent_ia_langgraph.evaluation import Case, Run, run_case
+from agent_ia_langgraph.evaluation import Case, Run, load_cases, run_case
 from agent_ia_langgraph.planning import Plan, Replan, Step
 from tests.fakes import RecordingChatModel, costing
 
@@ -125,3 +126,32 @@ def test_the_tools_read_the_clock_of_the_evaluation() -> None:
 
     # The model gets the fixed time: the expected answers can be written once.
     assert model.received[1][-1].text == "2026-12-02T23:10:00+09:00"
+
+
+def test_the_cases_are_read_from_a_toml_file(tmp_path: Path) -> None:
+    cases_file = tmp_path / "cases.toml"
+    cases_file.write_text(
+        """
+[[case]]
+name = "time-in-tokyo"
+kind = "chat"
+request = "What time is it in Tokyo?"
+
+[[case]]
+name = "plan-midnight"
+kind = "plan"
+request = "How long before midnight in Tokyo?"
+""",
+        encoding="utf-8",
+    )
+
+    cases = load_cases(cases_file)
+
+    assert cases == [
+        Case(name="time-in-tokyo", kind="chat", request="What time is it in Tokyo?"),
+        Case(
+            name="plan-midnight",
+            kind="plan",
+            request="How long before midnight in Tokyo?",
+        ),
+    ]

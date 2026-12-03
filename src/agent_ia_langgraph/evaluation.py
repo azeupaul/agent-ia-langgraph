@@ -1,5 +1,6 @@
 """Evaluation: run cases with the real agent and record what it did."""
 
+import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -32,6 +33,29 @@ class Case(BaseModel):
     """Whether the request is sent as a chat turn or as a /plan."""
     request: str
     """What the user asks, word for word."""
+
+
+class _CasesFile(BaseModel):
+    """The cases file: a list of [[case]] tables."""
+
+    case: list[Case]
+
+
+def load_cases(path: Path) -> list[Case]:
+    """Read the cases of an evaluation from a TOML file.
+
+    Args:
+        path: The cases file, with one [[case]] table per case.
+
+    Returns:
+        The cases, in the order of the file.
+
+    Raises:
+        tomllib.TOMLDecodeError: If the file is not valid TOML.
+        pydantic.ValidationError: If a case is incomplete or invalid.
+    """
+    with path.open("rb") as file:
+        return _CasesFile.model_validate(tomllib.load(file)).case
 
 
 @dataclass(frozen=True)
