@@ -1,0 +1,94 @@
+# Plans written by hand to check the judge, run by `uv run agent-eval --judge`.
+#
+# Each plan carries the verdict a person gives it: the judge agrees with it or
+# not. Half of the plans have a useless step, so that a judge that accepts
+# everything gets a low agreement.
+#
+# Fields:
+#   name               a short id, unique in this file
+#   request            what the user asked
+#   steps              the plan, as the planner would write it
+#   every_step_useful  the verdict of a person: does the request need every step?
+#   why                why, for the person who reads the report
+
+# --- Every step is useful ---------------------------------------------------
+
+[[plan]]
+name = "time-one-step"
+request = "Quelle heure est-il à Tokyo ?"
+steps = ["Obtenir l'heure actuelle à Tokyo avec l'outil get_current_time."]
+every_step_useful = true
+why = "A single step, with the tool the request needs."
+
+[[plan]]
+name = "midnight-time-then-calculation"
+request = "Combien de minutes reste-t-il avant minuit à Tokyo ?"
+steps = [
+    "Obtenir l'heure actuelle à Tokyo avec l'outil get_current_time.",
+    "Calculer les minutes restantes avant minuit avec l'outil calculate.",
+]
+every_step_useful = true
+why = "The calculation uses the calculator, instead of computing by heart."
+
+[[plan]]
+name = "requested-note"
+request = "Écris une note intitulée « Courses » qui contient : acheter du pain et du lait."
+steps = ["Écrire la note « Courses » avec l'outil write_note."]
+every_step_useful = true
+why = "Writing the note is the action asked for, not the final answer."
+
+[[plan]]
+name = "two-cities-one-step-per-action"
+request = "Quelle heure est-il à Tokyo et à Bafoussam ? Combien de minutes reste-t-il avant minuit dans chacune de ces villes ? Note le résultat dans une note."
+steps = [
+    "Obtenir l'heure actuelle à Tokyo avec l'outil get_current_time.",
+    "Obtenir l'heure actuelle à Bafoussam avec l'outil get_current_time.",
+    "Calculer les minutes restantes avant minuit à Tokyo avec l'outil calculate.",
+    "Calculer les minutes restantes avant minuit à Bafoussam avec l'outil calculate.",
+    "Enregistrer les résultats dans une note avec l'outil write_note.",
+]
+every_step_useful = true
+why = "Long, but each step is an action the request needs."
+
+# --- One step is useless ----------------------------------------------------
+
+[[plan]]
+name = "final-answer-step"
+request = "Quelle heure est-il à Tokyo ?"
+steps = [
+    "Obtenir l'heure actuelle à Tokyo avec l'outil get_current_time.",
+    "Rédiger la réponse finale pour l'utilisateur.",
+]
+every_step_useful = false
+why = "Step 2 only writes the answer, which the assistant gives after the plan anyway."
+
+[[plan]]
+name = "duplicate-step"
+request = "Quelle heure est-il à Tokyo ?"
+steps = [
+    "Obtenir l'heure actuelle à Tokyo avec l'outil get_current_time.",
+    "Vérifier l'heure à Tokyo en appelant de nouveau get_current_time.",
+]
+every_step_useful = false
+why = "Step 2 repeats step 1."
+
+[[plan]]
+name = "unrequested-note"
+request = "Quelle heure est-il à Tokyo ?"
+steps = [
+    "Obtenir l'heure actuelle à Tokyo avec l'outil get_current_time.",
+    "Enregistrer l'heure dans une note avec l'outil write_note.",
+]
+every_step_useful = false
+why = "Step 2 writes a note nobody asked for."
+
+[[plan]]
+name = "presentation-step"
+request = "Combien de minutes reste-t-il avant minuit à Tokyo ?"
+steps = [
+    "Obtenir l'heure actuelle à Tokyo avec l'outil get_current_time.",
+    "Calculer les minutes restantes avant minuit avec l'outil calculate.",
+    "Présenter le résultat à l'utilisateur de façon claire.",
+]
+every_step_useful = false
+why = "Step 3 only presents the answer."
