@@ -13,6 +13,7 @@ from agent_ia_langgraph.evaluation import (
     CheckRate,
     ExpectedCall,
     Graded,
+    JudgeCase,
     Report,
     Run,
     StepVerdict,
@@ -21,6 +22,7 @@ from agent_ia_langgraph.evaluation import (
     grade,
     judge_plan,
     load_cases,
+    load_judge_cases,
     run_case,
     summarize,
 )
@@ -684,4 +686,33 @@ def test_an_expected_text_can_accept_several_forms(
 
     assert checks == [
         Check(name="answer contains '23:10' or '23h10'", passed=passed, detail=detail)
+    ]
+
+
+def test_the_plans_to_check_the_judge_are_read_from_a_toml_file(
+    tmp_path: Path,
+) -> None:
+    plans_file = tmp_path / "judge_cases.toml"
+    plans_file.write_text(
+        """
+[[plan]]
+name = "final-answer-step"
+request = "Quelle heure est-il à Tokyo ?"
+steps = ["Obtenir l'heure à Tokyo.", "Rédiger la réponse finale."]
+every_step_useful = false
+why = "Step 2 only writes the answer."
+""",
+        encoding="utf-8",
+    )
+
+    plans = load_judge_cases(plans_file)
+
+    assert plans == [
+        JudgeCase(
+            name="final-answer-step",
+            request="Quelle heure est-il à Tokyo ?",
+            steps=["Obtenir l'heure à Tokyo.", "Rédiger la réponse finale."],
+            every_step_useful=False,
+            why="Step 2 only writes the answer.",
+        )
     ]

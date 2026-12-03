@@ -530,3 +530,44 @@ def evaluate(
             continue
         graded.append(Graded(number, run, checks))
     return summarize(case.name, graded, errors)
+
+
+class JudgeCase(BaseModel):
+    """A plan written by hand, with the verdict of a person, to check the judge."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    """A short id, unique in the file, shown in the report."""
+    request: str
+    """What the user asked."""
+    steps: list[str]
+    """The plan, as the planner would write it."""
+    every_step_useful: bool
+    """The verdict of a person: does the request need every step?"""
+    why: str = ""
+    """Why, for the person who reads the report."""
+
+
+class _JudgeCasesFile(BaseModel):
+    """The file of the plans to check the judge: a list of [[plan]] tables."""
+
+    plan: list[JudgeCase]
+
+
+def load_judge_cases(path: Path) -> list[JudgeCase]:
+    """Read the plans that check the judge from a TOML file.
+
+    Args:
+        path: The file, with one [[plan]] table per plan.
+
+    Returns:
+        The plans, in the order of the file.
+
+    Raises:
+        tomllib.TOMLDecodeError: If the file is not valid TOML.
+        pydantic.ValidationError: If a plan is incomplete or has a field the
+            plans do not know.
+    """
+    with path.open("rb") as file:
+        return _JudgeCasesFile.model_validate(tomllib.load(file)).plan
