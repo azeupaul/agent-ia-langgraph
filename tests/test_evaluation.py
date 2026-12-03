@@ -603,3 +603,54 @@ def test_a_case_whose_runs_all_raise_still_has_a_summary() -> None:
         mean_output_tokens=0,
         errors=errors,
     )
+
+
+def test_the_report_shows_the_errors_of_a_case_apart() -> None:
+    partly = CaseSummary(
+        name="time-tokyo",
+        runs=1,
+        checks=[CheckRate(name="answer contains '23:10'", passed=1)],
+        mean_model_calls=2,
+        mean_input_tokens=1100,
+        mean_output_tokens=35,
+        errors=["run 1: 503 UNAVAILABLE"],
+    )
+    not_at_all = CaseSummary(
+        name="time-bafoussam",
+        runs=0,
+        checks=[],
+        mean_model_calls=0,
+        mean_input_tokens=0,
+        mean_output_tokens=0,
+        errors=["run 1: 503 UNAVAILABLE", "run 2: 503 UNAVAILABLE"],
+    )
+
+    # The rates count the runs that ended; the errors are listed after them.
+    assert (
+        partly.to_markdown()
+        == """## time-tokyo
+
+| Check | Passed |
+|---|---|
+| answer contains '23:10' | 1/1 |
+
+Errors:
+
+- run 1: 503 UNAVAILABLE
+
+Mean cost of a run: 2.0 model calls, 1100 tokens in, 35 out.
+"""
+    )
+    # Without a run that ended, a cost of 0 would mislead: it is not shown.
+    assert (
+        not_at_all.to_markdown()
+        == """## time-bafoussam
+
+No run ended: see the errors.
+
+Errors:
+
+- run 1: 503 UNAVAILABLE
+- run 2: 503 UNAVAILABLE
+"""
+    )

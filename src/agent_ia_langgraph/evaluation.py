@@ -317,8 +317,18 @@ class CaseSummary:
         """Return the section of the case in the report.
 
         The section has the table of the checks, what explains their failures
-        if any, and the mean cost of a run.
+        if any, the runs that raised an error, and the mean cost of a run.
+        Without a run that ended, it only lists the errors.
         """
+        errors = "".join(f"- {error}\n" for error in self.errors)
+        if self.runs == 0:
+            # Without a run that ended, a cost of 0 would mislead.
+            return (
+                f"## {self.name}\n\nNo run ended: see the errors.\n\n"
+                f"Errors:\n\n{errors}"
+            )
+        if errors:
+            errors = f"Errors:\n\n{errors}\n"
         rows = "".join(
             f"| {check.name} | {check.passed}/{self.runs} |\n" for check in self.checks
         )
@@ -334,6 +344,7 @@ class CaseSummary:
             "| Check | Passed |\n|---|---|\n"
             f"{rows}\n"
             f"{failures}"
+            f"{errors}"
             f"Mean cost of a run: {self.mean_model_calls:.1f} model calls, "
             f"{self.mean_input_tokens:.0f} tokens in, "
             f"{self.mean_output_tokens:.0f} out.\n"
