@@ -654,3 +654,31 @@ Errors:
 - run 2: 503 UNAVAILABLE
 """
     )
+
+
+@pytest.mark.parametrize(
+    ("answer", "passed", "detail"),
+    [
+        ("It is 23:10 in Tokyo.", True, ""),
+        ("Il est 23h10 à Tokyo.", True, ""),
+        ("Il est 11 h 10 du soir.", False, "answer: 'Il est 11 h 10 du soir.'"),
+    ],
+    ids=["first-form", "other-form", "no-form"],
+)
+def test_an_expected_text_can_accept_several_forms(
+    answer: str, passed: bool, detail: str
+) -> None:
+    # A list among the expected texts: any one of its forms is enough, since
+    # "23h10" is as right as "23:10" in French.
+    case = Case(
+        name="time-tokyo",
+        kind="chat",
+        request="Quelle heure est-il à Tokyo ?",
+        expected_in_answer=[["23:10", "23h10"]],
+    )
+
+    checks = grade(case, answered(answer))
+
+    assert checks == [
+        Check(name="answer contains '23:10' or '23h10'", passed=passed, detail=detail)
+    ]

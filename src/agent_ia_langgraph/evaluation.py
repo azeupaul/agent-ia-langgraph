@@ -75,8 +75,9 @@ class Case(BaseModel):
     """Whether the request is sent as a chat turn or as a /plan."""
     request: str
     """What the user asks, word for word."""
-    expected_in_answer: list[str] = []
-    """Texts the answer must contain, exactly, such as "23:10"."""
+    expected_in_answer: list[str | list[str]] = []
+    """Texts the answer must contain, exactly, such as "23:10". A list among
+    them accepts any one of its forms, such as ["23:10", "23h10"]."""
     expected_calls: list[ExpectedCall] = []
     """Tool calls the agent should make, in any order."""
     max_steps: int | None = None
@@ -249,10 +250,16 @@ class Check:
     """What explains a failure, such as the answer given. Empty on success."""
 
 
-def _contains(text: str, answer: str) -> Check:
-    """Check that the answer contains the text, and show the answer if not."""
-    name = f"answer contains {text!r}"
-    if text in answer:
+def _contains(expected: str | list[str], answer: str) -> Check:
+    """Check that the answer contains the text, or one of its forms.
+
+    Args:
+        expected: A text, or a list of forms of which any one is enough.
+        answer: The answer of the run.
+    """
+    forms = [expected] if isinstance(expected, str) else expected
+    name = "answer contains " + " or ".join(repr(form) for form in forms)
+    if any(form in answer for form in forms):
         return Check(name, passed=True)
     return Check(name, passed=False, detail=f"answer: {answer!r}")
 
