@@ -6,7 +6,14 @@ from langchain_core.messages import ToolCall
 from pydantic import ValidationError
 
 from agent_ia_langgraph.agent import ToolRequested
-from agent_ia_langgraph.evaluation import Case, Run, load_cases, run_case
+from agent_ia_langgraph.evaluation import (
+    Case,
+    Check,
+    Run,
+    grade,
+    load_cases,
+    run_case,
+)
 from agent_ia_langgraph.planning import Plan, Replan, Step
 from tests.fakes import RecordingChatModel, costing
 
@@ -198,3 +205,27 @@ def test_a_badly_written_cases_file_is_refused(
     # Refused before any token is spent, with the culprit named.
     with pytest.raises(ValidationError, match=message):
         load_cases(cases_file)
+
+
+def test_the_answer_must_contain_each_expected_text() -> None:
+    case = Case(
+        name="midnight-in-tokyo",
+        kind="chat",
+        request="How long before midnight in Tokyo?",
+        expected_in_answer=["50 minutes", "Tokyo"],
+    )
+    run = Run(
+        answer="It is 23:10 in Tokyo.",
+        tool_calls=[],
+        model_calls=1,
+        input_tokens=500,
+        output_tokens=20,
+    )
+
+    checks = grade(case, run)
+
+    # One check per expected text: the report shows which one is missing.
+    assert checks == [
+        Check(name="answer contains '50 minutes'", passed=False),
+        Check(name="answer contains 'Tokyo'", passed=True),
+    ]

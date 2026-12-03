@@ -34,6 +34,8 @@ class Case(BaseModel):
     """Whether the request is sent as a chat turn or as a /plan."""
     request: str
     """What the user asks, word for word."""
+    expected_in_answer: list[str] = []
+    """Texts the answer must contain, exactly, such as "23:10"."""
 
 
 class _CasesFile(BaseModel):
@@ -181,3 +183,28 @@ def run_case(case: Case, model: BaseChatModel, now: Callable[[], datetime]) -> R
                 assert isinstance(pause, ApprovalRequest)
                 events = agent.resume_stream(_approve_all(pause))
     return recorder.run()
+
+
+@dataclass(frozen=True)
+class Check:
+    """One thing the grading checked on a run, and whether it held."""
+
+    name: str
+    """What was checked, as the report shows it."""
+    passed: bool
+
+
+def grade(case: Case, run: Run) -> list[Check]:
+    """Check a run against what its case expects, with code only.
+
+    Args:
+        case: The case, with what it expects.
+        run: What the agent did on one run of the case.
+
+    Returns:
+        One check per expectation of the case, in a stable order.
+    """
+    return [
+        Check(name=f"answer contains {text!r}", passed=text in run.answer)
+        for text in case.expected_in_answer
+    ]
