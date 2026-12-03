@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from statistics import fmean
 from tempfile import TemporaryDirectory
 from typing import Any, Literal, Self
 
@@ -288,6 +289,10 @@ class CaseSummary:
     """The number of runs of the case."""
     checks: list[CheckRate]
     """The checks of the case, in the order of grade."""
+    mean_model_calls: float
+    """The mean number of model calls of a run."""
+    mean_input_tokens: float
+    mean_output_tokens: float
 
 
 def summarize(case: Case, runs: list[Run]) -> CaseSummary:
@@ -298,7 +303,8 @@ def summarize(case: Case, runs: list[Run]) -> CaseSummary:
         runs: The runs of the case, all graded the same way.
 
     Returns:
-        The number of runs, and for each check the number of runs it held on.
+        The number of runs, for each check the number of runs it held on,
+        and the mean cost of a run.
     """
     # One row of checks per run; zip turns them into one column per check.
     columns = zip(*(grade(case, run) for run in runs), strict=True)
@@ -309,4 +315,7 @@ def summarize(case: Case, runs: list[Run]) -> CaseSummary:
             CheckRate(name=column[0].name, passed=sum(c.passed for c in column))
             for column in columns
         ],
+        mean_model_calls=fmean(run.model_calls for run in runs),
+        mean_input_tokens=fmean(run.input_tokens for run in runs),
+        mean_output_tokens=fmean(run.output_tokens for run in runs),
     )

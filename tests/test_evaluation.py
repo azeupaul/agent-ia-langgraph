@@ -349,4 +349,29 @@ def test_the_summary_gives_each_check_its_pass_rate() -> None:
             CheckRate(name="answer contains '23:10'", passed=2),
             CheckRate(name="answer contains 'Tokyo'", passed=3),
         ],
+        mean_model_calls=2,
+        mean_input_tokens=1000,
+        mean_output_tokens=50,
     )
+
+
+def test_the_summary_gives_the_mean_cost_of_a_run() -> None:
+    case = Case(name="time-in-tokyo", kind="chat", request="What time is it?")
+    runs = [
+        Run(
+            answer="", tool_calls=[], model_calls=2, input_tokens=1000, output_tokens=40
+        ),
+        Run(
+            answer="", tool_calls=[], model_calls=4, input_tokens=2000, output_tokens=50
+        ),
+        Run(
+            answer="", tool_calls=[], model_calls=6, input_tokens=3000, output_tokens=90
+        ),
+    ]
+
+    summary = summarize(case, runs)
+
+    # The cost to compare before and after a change of the prompts.
+    assert summary.mean_model_calls == 4
+    assert summary.mean_input_tokens == 2000
+    assert summary.mean_output_tokens == 60
