@@ -27,6 +27,7 @@ from agent_ia_langgraph.evaluation import (
     load_cases,
     load_judge_cases,
     run_case,
+    select_cases,
     summarize,
 )
 from agent_ia_langgraph.planning import Plan, Replan, Step
@@ -813,3 +814,15 @@ Disagreements:
     # Without any disagreement, the report stops at the total.
     agreeing = JudgeReport(report.day, report.model, report.agreements[:1])
     assert agreeing.to_markdown().endswith("Agreement: 3/3.\n")
+
+
+def test_only_the_named_cases_are_kept() -> None:
+    cases = [
+        Case(name=name, kind="chat", request="What time is it?")
+        for name in ["time-tokyo", "plan-midnight-tokyo", "note"]
+    ]
+
+    selected = select_cases(cases, ["note", "time-tokyo"])
+
+    # In the order of the file: rerunning a case or two spares the daily quota.
+    assert [case.name for case in selected] == ["time-tokyo", "note"]

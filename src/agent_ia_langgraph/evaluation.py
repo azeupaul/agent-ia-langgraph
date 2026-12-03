@@ -1,7 +1,7 @@
 """Evaluation: run cases with the real agent and record what it did."""
 
 import tomllib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -665,3 +665,16 @@ class JudgeReport:
             f"Agreement: {agreed}/{runs}.\n"
             f"{disagreements}"
         )
+
+
+def select_cases(cases: list[Case], names: Collection[str]) -> list[Case]:
+    """Keep only the cases with these names, in the order of the file.
+
+    Args:
+        cases: The cases of the file.
+        names: The names of the cases to run.
+
+    Returns:
+        The named cases, in the order of the file.
+    """
+    return [case for case in cases if case.name in names]
