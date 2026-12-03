@@ -1,6 +1,7 @@
 """Evaluation: run cases with the real agent and record what it did."""
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -12,10 +13,12 @@ from agent_ia_langgraph.agent import (
     DEFAULT_SYSTEM_PROMPT,
     Agent,
     ApprovalRequest,
+    Event,
     ModelCalled,
     Reply,
     ToolRequested,
 )
+from agent_ia_langgraph.planning import PlanEvent, PlanReview, PlanRunner
 from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 
@@ -41,26 +44,83 @@ class Run:
     model_calls: int
     input_tokens: int
     output_tokens: int
+    plan: list[str] = field(default_factory=list)
+    """The steps of the plan as proposed, before any revision. Empty for a chat case."""
+
+
+class _Recorder:
+    """Reads the events of a run and keeps what the grading needs."""
+
+    def __init__(self) -> None:
+        """Start with nothing recorded."""
+        self._answer = ""
+        self._tool_calls: list[ToolRequested] = []
+        self._model_calls = self._input_tokens = self._output_tokens = 0
+        self._plan: list[str] = []
+
+    def read(
+        self, events: Iterable[Event | PlanEvent]
+    ) -> PlanReview | ApprovalRequest | None:
+        """Record the events of a stream, to its end.
+
+        Args:
+            events: The events of a chat turn or of a plan, or of their
+                resumed part.
+
+        Returns:
+            The pause the stream ended on, or None if the run is over.
+        """
+        pause: PlanReview | ApprovalRequest | None = None
+        for event in events:
+            if isinstance(event, ToolRequested):
+                self._tool_calls.append(event)
+            elif isinstance(event, ModelCalled):
+                self._model_calls += 1
+                self._input_tokens += event.input_tokens
+                self._output_tokens += event.output_tokens
+            elif isinstance(event, Reply):
+                self._answer = event.text
+            elif isinstance(event, PlanReview):
+                self._plan = [step.description for step in event.plan.steps]
+                pause = event
+            elif isinstance(event, ApprovalRequest):
+                pause = event
+        return pause
+
+    def run(self) -> Run:
+        """Return what was recorded."""
+        return Run(
+            self._answer,
+            self._tool_calls,
+            self._model_calls,
+            self._input_tokens,
+            self._output_tokens,
+            self._plan,
+        )
+
+
+def _approve_all(request: ApprovalRequest) -> set[str]:
+    """Return the ids of all the calls of the request: nobody to ask."""
+    return {call["id"] for call in request.calls if call["id"] is not None}
 
 
 def run_case(case: Case, model: BaseChatModel) -> Run:
     """Run a case once with the real agent, and record what it did.
 
     The agent has the chat's tools and system prompt. The notes it writes go
-    to a temporary folder, deleted after the run.
-    The tool calls that wait for approval are all approved: there is nobody
-    to ask, and the evaluation measures what the model does.
+    to a temporary folder, deleted after the run. The plan and the tool calls
+    that wait for approval are all approved: there is nobody to ask, and the
+    evaluation measures what the model does.
 
     Args:
-        case: The case to run.
+        case: The case to run, as a chat turn or as a plan.
         model: The chat model that answers: Gemini, or a fake in the tests.
 
     Returns:
-        The answer, the tool calls in order, and the cost of the run.
+        The answer, the tool calls in order, the cost of the run, and the
+        plan as proposed for a plan case.
     """
-    answer = ""
-    tool_calls: list[ToolRequested] = []
-    model_calls = input_tokens = output_tokens = 0
+    recorder = _Recorder()
     with TemporaryDirectory() as notes_dir:
         agent = Agent(
             model,
@@ -68,24 +128,18 @@ def run_case(case: Case, model: BaseChatModel) -> Run:
             confirm_tools=TOOLS_TO_CONFIRM,
             system_prompt=DEFAULT_SYSTEM_PROMPT,
         )
-        events = agent.chat_stream(case.request)
-        while True:
-            request: ApprovalRequest | None = None
-            for event in events:
-                if isinstance(event, ToolRequested):
-                    tool_calls.append(event)
-                elif isinstance(event, ModelCalled):
-                    model_calls += 1
-                    input_tokens += event.input_tokens
-                    output_tokens += event.output_tokens
-                elif isinstance(event, Reply):
-                    answer = event.text
-                elif isinstance(event, ApprovalRequest):
-                    request = event
-            if request is None:
-                break
-            # Nobody to ask during an evaluation: every call is approved.
-            events = agent.resume_stream(
-                {call["id"] for call in request.calls if call["id"] is not None}
-            )
-    return Run(answer, tool_calls, model_calls, input_tokens, output_tokens)
+        if case.kind == "plan":
+            runner = PlanRunner(agent)
+            events: Iterable[Event | PlanEvent] = runner.run_stream(case.request)
+            while (pause := recorder.read(events)) is not None:
+                if isinstance(pause, PlanReview):
+                    events = runner.approve_plan_stream(True)
+                else:
+                    events = runner.resume_stream(_approve_all(pause))
+        else:
+            events = agent.chat_stream(case.request)
+            while (pause := recorder.read(events)) is not None:
+                # A chat turn only pauses for its tool calls.
+                assert isinstance(pause, ApprovalRequest)
+                events = agent.resume_stream(_approve_all(pause))
+    return recorder.run()

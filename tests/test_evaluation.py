@@ -2,6 +2,7 @@ from langchain_core.messages import ToolCall
 
 from agent_ia_langgraph.agent import ToolRequested
 from agent_ia_langgraph.evaluation import Case, Run, run_case
+from agent_ia_langgraph.planning import Plan, Replan, Step
 from tests.fakes import RecordingChatModel, costing
 
 
@@ -60,4 +61,40 @@ def test_the_tool_calls_waiting_for_approval_are_approved() -> None:
         model_calls=2,  # counted before and after the approval
         input_tokens=1100,
         output_tokens=35,
+    )
+
+
+def test_a_plan_case_approves_the_plan_and_records_its_steps() -> None:
+    plan = Plan(
+        goal="Know the time in Tokyo",
+        steps=[Step(description="Get the time in Tokyo")],
+    )
+    call = ToolCall(
+        name="get_current_time", args={"timezone": "Asia/Tokyo"}, id="call_1"
+    )
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                costing(plan.model_dump_json(), 100, 10),
+                costing("", 200, 20, tool_calls=[call]),  # the step
+                costing("It is 23:10 in Tokyo.", 300, 30),
+                costing(Replan(answer="It is 23:10.").model_dump_json(), 400, 40),
+            ]
+        )
+    )
+    case = Case(name="plan-tokyo", kind="plan", request="What time is it in Tokyo?")
+
+    run = run_case(case, model)
+
+    # The plan as proposed, before any revision: what the grading of the
+    # planner reads. The cost counts the plan and the replans too.
+    assert run == Run(
+        answer="It is 23:10.",
+        tool_calls=[
+            ToolRequested(name="get_current_time", args={"timezone": "Asia/Tokyo"})
+        ],
+        model_calls=4,
+        input_tokens=1000,
+        output_tokens=100,
+        plan=["Get the time in Tokyo"],
     )
