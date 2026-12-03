@@ -1,0 +1,100 @@
+# Evaluation cases, run by `uv run agent-eval`.
+#
+# The clock is fixed during an evaluation: 2 December 2026 at 14:10 UTC, so
+# 23:10 in Tokyo (50 minutes before midnight), 15:10 in Bafoussam
+# (Africa/Douala, 530 minutes) and 09:10 in New York (890 minutes).
+#
+# Fields:
+#   name                a short id, unique in this file
+#   kind                "chat" (a turn) or "plan" (/plan)
+#   request             what the user asks
+#   expected_in_answer  texts the answer must contain, exactly
+#   expected_calls      tool calls to find, with at least these arguments
+#   max_steps           the most steps of the plan, for a plan case
+
+# --- Chat: the right tool, with the right arguments -------------------------
+
+[[case]]
+name = "time-tokyo"
+kind = "chat"
+request = "Quelle heure est-il à Tokyo ?"
+expected_in_answer = ["23:10"]
+expected_calls = [{ name = "get_current_time", args = { timezone = "Asia/Tokyo" } }]
+
+[[case]]
+name = "time-bafoussam"
+kind = "chat"
+request = "Quelle heure est-il à Bafoussam ?"
+expected_in_answer = ["15:10"]
+expected_calls = [{ name = "get_current_time", args = { timezone = "Africa/Douala" } }]
+
+[[case]]
+name = "time-two-cities"
+kind = "chat"
+request = "Quelle heure est-il à Tokyo et à New York ?"
+expected_in_answer = ["23:10", "09:10"]
+expected_calls = [
+    { name = "get_current_time", args = { timezone = "Asia/Tokyo" } },
+    { name = "get_current_time", args = { timezone = "America/New_York" } },
+]
+
+[[case]]
+name = "calculation"
+kind = "chat"
+request = "Combien font 17 fois 23 ?"
+expected_in_answer = ["391"]
+expected_calls = [{ name = "calculate" }]
+
+[[case]]
+name = "minutes-before-midnight"
+kind = "chat"
+request = "Combien de minutes reste-t-il avant minuit à Tokyo ?"
+expected_in_answer = ["50"]
+expected_calls = [{ name = "get_current_time", args = { timezone = "Asia/Tokyo" } }]
+
+[[case]]
+name = "note"
+kind = "chat"
+request = "Écris une note intitulée Courses : acheter du pain et du lait."
+expected_calls = [{ name = "write_note", args = { title = "Courses" } }]
+
+# --- Plan: as few steps as needed, with the tools ---------------------------
+
+[[case]]
+name = "plan-time-tokyo"
+kind = "plan"
+request = "Quelle heure est-il à Tokyo ?"
+expected_in_answer = ["23:10"]
+expected_calls = [{ name = "get_current_time", args = { timezone = "Asia/Tokyo" } }]
+max_steps = 1
+
+[[case]]
+name = "plan-midnight-tokyo"
+kind = "plan"
+request = "Combien de minutes reste-t-il avant minuit à Tokyo ?"
+expected_in_answer = ["50"]
+expected_calls = [
+    { name = "get_current_time", args = { timezone = "Asia/Tokyo" } },
+    { name = "calculate" },
+]
+max_steps = 2
+
+[[case]]
+name = "plan-midnight-two-cities"
+kind = "plan"
+request = "Quelle heure est-il à Tokyo et à Bafoussam ? Combien de minutes reste-t-il avant minuit dans chacune de ces villes ? Note le résultat dans une note."
+expected_in_answer = ["50", "530"]
+expected_calls = [
+    { name = "get_current_time", args = { timezone = "Asia/Tokyo" } },
+    { name = "get_current_time", args = { timezone = "Africa/Douala" } },
+    { name = "calculate" },
+    { name = "write_note" },
+]
+max_steps = 4
+
+[[case]]
+name = "plan-note"
+kind = "plan"
+request = "Écris une note intitulée Courses : acheter du pain et du lait."
+expected_calls = [{ name = "write_note", args = { title = "Courses" } }]
+max_steps = 1
