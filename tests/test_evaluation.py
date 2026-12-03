@@ -32,3 +32,32 @@ def test_a_chat_case_records_the_answer_the_tool_calls_and_the_cost() -> None:
         input_tokens=1100,
         output_tokens=35,
     )
+
+
+def test_the_tool_calls_waiting_for_approval_are_approved() -> None:
+    call = ToolCall(
+        name="write_note",
+        args={"title": "Meeting", "content": "Thursday at 10."},
+        id="call_1",
+    )
+    model = RecordingChatModel(
+        messages=iter(
+            [
+                costing("", 500, 20, tool_calls=[call]),
+                costing("The note is saved.", 600, 15),
+            ]
+        )
+    )
+    case = Case(name="note", kind="chat", request="Note the meeting on Thursday.")
+
+    run = run_case(case, model)
+
+    # An evaluation has nobody to ask: it approves, and the note is written.
+    assert model.received[1][-1].text.endswith("Meeting.md")
+    assert run == Run(
+        answer="The note is saved.",
+        tool_calls=[ToolRequested(name="write_note", args=call["args"])],
+        model_calls=2,  # counted before and after the approval
+        input_tokens=1100,
+        output_tokens=35,
+    )

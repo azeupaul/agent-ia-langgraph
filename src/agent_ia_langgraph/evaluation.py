@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from agent_ia_langgraph.agent import (
     DEFAULT_SYSTEM_PROMPT,
     Agent,
+    ApprovalRequest,
     ModelCalled,
     Reply,
     ToolRequested,
@@ -47,6 +48,8 @@ def run_case(case: Case, model: BaseChatModel) -> Run:
 
     The agent has the chat's tools and system prompt. The notes it writes go
     to a temporary folder, deleted after the run.
+    The tool calls that wait for approval are all approved: there is nobody
+    to ask, and the evaluation measures what the model does.
 
     Args:
         case: The case to run.
@@ -65,13 +68,24 @@ def run_case(case: Case, model: BaseChatModel) -> Run:
             confirm_tools=TOOLS_TO_CONFIRM,
             system_prompt=DEFAULT_SYSTEM_PROMPT,
         )
-        for event in agent.chat_stream(case.request):
-            if isinstance(event, ToolRequested):
-                tool_calls.append(event)
-            elif isinstance(event, ModelCalled):
-                model_calls += 1
-                input_tokens += event.input_tokens
-                output_tokens += event.output_tokens
-            elif isinstance(event, Reply):
-                answer = event.text
+        events = agent.chat_stream(case.request)
+        while True:
+            request: ApprovalRequest | None = None
+            for event in events:
+                if isinstance(event, ToolRequested):
+                    tool_calls.append(event)
+                elif isinstance(event, ModelCalled):
+                    model_calls += 1
+                    input_tokens += event.input_tokens
+                    output_tokens += event.output_tokens
+                elif isinstance(event, Reply):
+                    answer = event.text
+                elif isinstance(event, ApprovalRequest):
+                    request = event
+            if request is None:
+                break
+            # Nobody to ask during an evaluation: every call is approved.
+            events = agent.resume_stream(
+                {call["id"] for call in request.calls if call["id"] is not None}
+            )
     return Run(answer, tool_calls, model_calls, input_tokens, output_tokens)
