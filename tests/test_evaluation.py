@@ -477,8 +477,15 @@ def test_the_judge_says_whether_every_step_of_the_plan_is_useful() -> None:
 
     # One check for the whole plan: plans differ from run to run, so a check
     # per step could not be counted over the runs.
+    # The reasons of the judge show why: a wrong verdict can be spotted.
     assert checks == [
-        Check(name="judge: every step of the plan is useful", passed=False)
+        Check(
+            name="judge: every step of the plan is useful",
+            passed=False,
+            detail=(
+                "useless: 2. Write the final answer (The replanner writes the answer.)"
+            ),
+        )
     ]
     # The judge reads the request and the plan as proposed.
     request = judge.received[0][-1].text

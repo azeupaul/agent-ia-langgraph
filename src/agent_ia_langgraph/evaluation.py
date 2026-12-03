@@ -413,7 +413,8 @@ def judge_plan(case: Case, run: Run, judge: BaseChatModel) -> list[Check]:
         judge: The chat model that judges.
 
     Returns:
-        One check for the whole plan, or none for a chat case.
+        One check for the whole plan, with the useless steps and the reasons
+        of the judge if it fails, or none for a chat case.
     """
     if case.kind != "plan":
         return []
@@ -423,9 +424,16 @@ def judge_plan(case: Case, run: Run, judge: BaseChatModel) -> list[Check]:
         Verdict,
         instructions=JUDGE_INSTRUCTION,
     )
-    return [
-        Check(
-            name="judge: every step of the plan is useful",
-            passed=all(step.useful for step in verdict.steps),
+    name = "judge: every step of the plan is useful"
+    useless = [
+        f"{number}. {step} ({judged.reason})"
+        # The verdicts come in the order of the steps. If the judge gives
+        # fewer or more of them, the extra steps or verdicts are left out.
+        for number, (step, judged) in enumerate(
+            zip(run.plan, verdict.steps, strict=False), 1
         )
+        if not judged.useful
     ]
+    if not useless:
+        return [Check(name, passed=True)]
+    return [Check(name, passed=False, detail=f"useless: {'; '.join(useless)}")]
