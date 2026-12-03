@@ -6,13 +6,26 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
+from langchain_core.language_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from agent_ia_langgraph.cli import DEFAULT_MODEL
-from agent_ia_langgraph.evaluation import Report, evaluate, load_cases
+from agent_ia_langgraph.evaluation import (
+    JudgeReport,
+    Report,
+    check_judge,
+    evaluate,
+    load_cases,
+    load_judge_cases,
+)
 
 FIXED_NOW = datetime(2026, 12, 2, 14, 10, tzinfo=UTC)
 """The time of every run: 23:10 in Tokyo, 15:10 in Bafoussam."""
+
+CASES = Path("eval/cases.toml")
+RESULTS = Path("eval/results.md")
+JUDGE_CASES = Path("eval/judge_cases.toml")
+JUDGE_CHECK = Path("eval/judge_check.md")
 
 
 def fixed_now() -> datetime:
@@ -20,12 +33,51 @@ def fixed_now() -> datetime:
     return FIXED_NOW
 
 
+def evaluate_agent(
+    cases_file: Path, model: BaseChatModel, model_name: str, runs: int
+) -> str:
+    """Run the cases with the agent, and return the report in Markdown.
+
+    Args:
+        cases_file: The TOML file of the cases.
+        model: The chat model of the agent and of the judge.
+        model_name: The name of the model, for the report.
+        runs: How many times to run each case.
+    """
+    summaries = [
+        evaluate(case, model, runs, fixed_now) for case in load_cases(cases_file)
+    ]
+    return Report(day=date.today(), model=model_name, cases=summaries).to_markdown()
+
+
+def check_the_judge(
+    plans_file: Path, model: BaseChatModel, model_name: str, runs: int
+) -> str:
+    """Have the judge judge the plans written by hand, and return the report.
+
+    Args:
+        plans_file: The TOML file of the plans, with the verdicts of a person.
+        model: The chat model of the judge.
+        model_name: The name of the model, for the report.
+        runs: How many times to judge each plan.
+    """
+    agreements = []
+    for plan in load_judge_cases(plans_file):
+        print(f"{plan.name}: {runs} judgements", flush=True)
+        agreements.append(check_judge(plan, model, runs))
+    return JudgeReport(
+        day=date.today(), model=model_name, agreements=agreements
+    ).to_markdown()
+
+
 def main() -> None:
-    """Run the evaluation with Gemini and write the report in Markdown.
+    """Run the evaluation, or check the judge, with Gemini; write the report.
 
     The configuration comes from the environment, which the .env file can
     fill, as for the chat: GEMINI_API_KEY (required) and GEMINI_MODEL
     (optional). The cases, the number of runs and the report file are options.
+    With --judge, the judge judges plans written by hand instead, and the
+    report gives how often it agrees with the verdicts of a person.
     Every run calls Gemini: an evaluation costs tokens.
     """
     parser = argparse.ArgumentParser(
@@ -33,10 +85,15 @@ def main() -> None:
         description="Run the evaluation cases with Gemini and write the report.",
     )
     parser.add_argument(
+        "--judge",
+        action="store_true",
+        help=f"check the judge on the plans of {JUDGE_CASES} instead",
+    )
+    parser.add_argument(
         "--cases",
         type=Path,
-        default=Path("eval/cases.toml"),
-        help="the TOML file of the cases (default: %(default)s)",
+        help=f"the TOML file of the cases (default: {CASES}, or {JUDGE_CASES} "
+        "with --judge)",
     )
     parser.add_argument(
         "--runs",
@@ -47,21 +104,22 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("eval/results.md"),
-        help="the Markdown report to write (default: %(default)s)",
+        help=f"the Markdown report to write (default: {RESULTS}, or {JUDGE_CHECK} "
+        "with --judge)",
     )
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    cases_file = args.cases or (JUDGE_CASES if args.judge else CASES)
+    output = args.output or (JUDGE_CHECK if args.judge else RESULTS)
 
     load_dotenv()
-    cases = load_cases(args.cases)
     model_name = os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
     model = ChatGoogleGenerativeAI(model=model_name)
 
-    summaries = [evaluate(case, model, args.runs, fixed_now) for case in cases]
+    run = check_the_judge if args.judge else evaluate_agent
+    report = run(cases_file, model, model_name, args.runs)
 
-    report = Report(day=date.today(), model=model_name, cases=summaries)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(report.to_markdown(), encoding="utf-8")
-    print(f"Report written to {args.output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(report, encoding="utf-8")
+    print(f"Report written to {output}")
