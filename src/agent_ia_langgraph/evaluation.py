@@ -25,6 +25,12 @@ from agent_ia_langgraph.planning import PlanEvent, PlanReview, PlanRunner
 from agent_ia_langgraph.tools import TOOLS_TO_CONFIRM, build_tools
 
 
+def _format_call(name: str, args: dict[str, Any]) -> str:
+    """Return a tool call as the report shows it, such as f(x='a')."""
+    arguments = ", ".join(f"{key}={value!r}" for key, value in args.items())
+    return f"{name}({arguments})"
+
+
 class ExpectedCall(BaseModel):
     """A tool call the agent should make, with the arguments that matter."""
 
@@ -37,8 +43,7 @@ class ExpectedCall(BaseModel):
 
     def label(self) -> str:
         """Return the call as the report shows it, such as calls f(x='a')."""
-        arguments = ", ".join(f"{key}={value!r}" for key, value in self.args.items())
-        return f"calls {self.name}({arguments})"
+        return f"calls {_format_call(self.name, self.args)}"
 
     def found_in(self, tool_calls: list[ToolRequested]) -> bool:
         """Return whether one of the calls matches this one.
@@ -263,18 +268,21 @@ def grade(case: Case, run: Run) -> list[Check]:
         One check per expectation of the case, in a stable order.
     """
     answer = [_contains(text, run.answer) for text in case.expected_in_answer]
+    made = ", ".join(_format_call(c.name, c.args) for c in run.tool_calls)
     calls = [
-        Check(name=call.label(), passed=call.found_in(run.tool_calls))
+        Check(name=call.label(), passed=True)
+        if call.found_in(run.tool_calls)
+        else Check(name=call.label(), passed=False, detail=f"calls: {made or 'none'}")
         for call in case.expected_calls
     ]
     checks = answer + calls
     if case.max_steps is not None:
-        checks.append(
-            Check(
-                name=f"plan has at most {case.max_steps} step(s)",
-                passed=len(run.plan) <= case.max_steps,
-            )
-        )
+        name = f"plan has at most {case.max_steps} step(s)"
+        if len(run.plan) <= case.max_steps:
+            checks.append(Check(name, passed=True))
+        else:
+            steps = "; ".join(f"{n}. {step}" for n, step in enumerate(run.plan, 1))
+            checks.append(Check(name, passed=False, detail=f"plan: {steps}"))
     return checks
 
 
