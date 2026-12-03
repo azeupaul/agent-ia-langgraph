@@ -91,7 +91,8 @@ expected_calls = [
     { name = "calculate" },
     { name = "write_note" },
 ]
-max_steps = 4
+# One step per action: the times, a calculation per city, the note.
+max_steps = 5
 
 [[case]]
 name = "plan-note"
