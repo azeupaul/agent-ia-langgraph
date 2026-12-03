@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Literal, Self
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent_ia_langgraph.agent import (
     DEFAULT_SYSTEM_PROMPT,
@@ -349,3 +349,58 @@ class Report:
         """Return the report in Markdown, one section per case."""
         header = f"# Evaluation results\n\n{self.day.isoformat()} · {self.model}\n"
         return "\n".join([header, *(case.to_markdown() for case in self.cases)])
+
+
+JUDGE_INSTRUCTION = (
+    "You review the plan an assistant made for a user's request, before it "
+    "runs. For each step, in order, say whether it is useful to answer the "
+    "request, and why in one sentence. A step is not useful if the answer "
+    "does not need it, or if it only writes or presents the final answer: "
+    "the assistant gives the answer after the last step anyway."
+)
+"""The system prompt of the judge of the plans."""
+
+
+class StepVerdict(BaseModel):
+    """The judge's verdict on one step of a plan."""
+
+    useful: bool = Field(description="Whether the answer needs this step.")
+    reason: str = Field(description="Why, in one sentence.")
+
+
+class Verdict(BaseModel):
+    """The judge's verdicts on a plan, one per step, in order."""
+
+    steps: list[StepVerdict] = Field(
+        description="One verdict per step of the plan, in the order of the plan."
+    )
+
+
+def judge_plan(case: Case, run: Run, judge: BaseChatModel) -> list[Check]:
+    """Ask a model whether every step of the plan of a run is useful.
+
+    The judge sees the request and the plan as proposed, nothing else: it
+    runs on an agent of its own, without tools or conversation.
+
+    Args:
+        case: The case, with its request.
+        run: The run, with the plan as proposed.
+        judge: The chat model that judges.
+
+    Returns:
+        One check for the whole plan, or none for a chat case.
+    """
+    if case.kind != "plan":
+        return []
+    steps = "".join(f"{number}. {step}\n" for number, step in enumerate(run.plan, 1))
+    verdict = Agent(judge).extract(
+        f"Request: {case.request}\n\nPlan:\n{steps}",
+        Verdict,
+        instructions=JUDGE_INSTRUCTION,
+    )
+    return [
+        Check(
+            name="judge: every step of the plan is useful",
+            passed=all(step.useful for step in verdict.steps),
+        )
+    ]

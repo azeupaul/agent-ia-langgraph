@@ -14,7 +14,10 @@ from agent_ia_langgraph.evaluation import (
     ExpectedCall,
     Report,
     Run,
+    StepVerdict,
+    Verdict,
     grade,
+    judge_plan,
     load_cases,
     run_case,
     summarize,
@@ -416,3 +419,34 @@ def test_the_report_is_written_in_markdown() -> None:
 Mean cost of a run: 2.0 model calls, 1100 tokens in, 35 out.
 """
     )
+
+
+def test_the_judge_says_whether_every_step_of_the_plan_is_useful() -> None:
+    verdict = Verdict(
+        steps=[
+            StepVerdict(useful=True, reason="The time is needed."),
+            StepVerdict(useful=False, reason="The replanner writes the answer."),
+        ]
+    )
+    judge = RecordingChatModel(messages=iter([verdict.model_dump_json()]))
+    case = Case(name="plan-tokyo", kind="plan", request="What time is it in Tokyo?")
+    run = Run(
+        answer="It is 23:10.",
+        tool_calls=[],
+        model_calls=4,
+        input_tokens=1000,
+        output_tokens=100,
+        plan=["Get the time in Tokyo", "Write the final answer"],
+    )
+
+    checks = judge_plan(case, run, judge)
+
+    # One check for the whole plan: plans differ from run to run, so a check
+    # per step could not be counted over the runs.
+    assert checks == [
+        Check(name="judge: every step of the plan is useful", passed=False)
+    ]
+    # The judge reads the request and the plan as proposed.
+    request = judge.received[0][-1].text
+    assert "What time is it in Tokyo?" in request
+    assert "2. Write the final answer" in request
