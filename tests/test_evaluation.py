@@ -527,10 +527,13 @@ def test_the_judge_says_whether_every_step_of_the_plan_is_useful() -> None:
             ),
         )
     ]
-    # The judge reads the request and the plan as proposed.
+    # The judge reads the request, the plan as proposed, and the tools the
+    # steps can use: a step that acts with a tool is not writing the answer.
     request = judge.received[0][-1].text
     assert "What time is it in Tokyo?" in request
     assert "2. Write the final answer" in request
+    assert "write_note: Save a note" in request
+    assert "calculate: Evaluate" in request
 
 
 def test_the_judge_is_not_called_for_a_chat_case() -> None:

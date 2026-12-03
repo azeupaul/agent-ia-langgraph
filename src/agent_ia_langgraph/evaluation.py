@@ -429,10 +429,14 @@ class Report:
 
 JUDGE_INSTRUCTION = (
     "You review the plan an assistant made for a user's request, before it "
-    "runs. For each step, in order, say whether it is useful to answer the "
-    "request, and why in one sentence. A step is not useful if the answer "
-    "does not need it, or if it only writes or presents the final answer: "
-    "the assistant gives the answer after the last step anyway."
+    "runs. The assistant runs each step with its tools, then gives the final "
+    "answer to the user itself, after the last step. For each step, in order, "
+    "say whether the request needs it, and why in one sentence. A step that "
+    "uses a tool the request needs is useful: getting the time, computing "
+    "with the calculator, which the assistant must use instead of computing "
+    "by heart, or writing a note the user asked for. A step is not useful if "
+    "it repeats another step, does something the request does not ask for, "
+    "or only writes, sums up or presents the final answer to the user."
 )
 """The system prompt of the judge of the plans."""
 
@@ -455,8 +459,9 @@ class Verdict(BaseModel):
 def judge_plan(case: Case, run: Run, judge: BaseChatModel) -> list[Check]:
     """Ask a model whether every step of the plan of a run is useful.
 
-    The judge sees the request and the plan as proposed, nothing else: it
-    runs on an agent of its own, without tools or conversation.
+    The judge sees the tools of the assistant, the request and the plan as
+    proposed, nothing else: it runs on an agent of its own, without
+    conversation, and cannot call the tools.
 
     Args:
         case: The case, with its request.
@@ -469,8 +474,11 @@ def judge_plan(case: Case, run: Run, judge: BaseChatModel) -> list[Check]:
     """
     if case.kind != "plan":
         return []
+    # The judge reads the tools the steps can use, but never runs them.
+    judge_agent = Agent(judge, tools=build_tools(Path("notes")))
     steps = "".join(f"{number}. {step}\n" for number, step in enumerate(run.plan, 1))
-    verdict = Agent(judge).extract(
+    verdict = judge_agent.extract(
+        f"Tools of the assistant:\n{judge_agent.tool_descriptions}\n\n"
         f"Request: {case.request}\n\nPlan:\n{steps}",
         Verdict,
         instructions=JUDGE_INSTRUCTION,
