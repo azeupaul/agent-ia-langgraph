@@ -76,6 +76,13 @@ class Case(BaseModel):
     max_steps: int | None = None
     """The most steps the plan may have, for a plan case. None: no limit."""
 
+    @model_validator(mode="after")
+    def _max_steps_of_a_plan(self) -> Self:
+        """Check that max_steps is only set on a plan case."""
+        if self.max_steps is not None and self.kind != "plan":
+            raise ValueError("max_steps only applies to a plan case")
+        return self
+
 
 class _CasesFile(BaseModel):
     """The cases file: a list of [[case]] tables."""
@@ -104,7 +111,8 @@ def load_cases(path: Path) -> list[Case]:
     Raises:
         tomllib.TOMLDecodeError: If the file is not valid TOML.
         pydantic.ValidationError: If a case is incomplete or invalid, has a
-            field the cases do not know, or shares its name with another.
+            field the cases do not know, shares its name with another, or
+            sets max_steps without being a plan case.
     """
     with path.open("rb") as file:
         return _CasesFile.model_validate(tomllib.load(file)).case

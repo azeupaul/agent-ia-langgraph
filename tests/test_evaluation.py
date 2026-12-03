@@ -194,8 +194,18 @@ request = "What time is it in Tokyo?"
 """,
             "time-in-tokyo",
         ),
+        (
+            """
+[[case]]
+name = "time-in-tokyo"
+kind = "chat"
+request = "What time is it in Tokyo?"
+max_steps = 1
+""",
+            "max_steps",
+        ),
     ],
-    ids=["unknown-field", "duplicate-name"],
+    ids=["unknown-field", "duplicate-name", "max-steps-of-a-chat"],
 )
 def test_a_badly_written_cases_file_is_refused(
     tmp_path: Path, cases: str, message: str
