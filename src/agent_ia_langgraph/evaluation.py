@@ -578,6 +578,8 @@ class JudgeAgreement:
     """How often the judge agreed with a person on a plan."""
 
     name: str
+    every_step_useful: bool
+    """The verdict of the person."""
     runs: int
     """The number of times the judge judged the plan."""
     agreed: int
@@ -620,4 +622,46 @@ def check_judge(plan: JudgeCase, judge: BaseChatModel, runs: int) -> JudgeAgreem
             )
         else:
             disagreements.append(f"run {number}: {check.detail}")
-    return JudgeAgreement(plan.name, runs, agreed, disagreements)
+    return JudgeAgreement(
+        plan.name, plan.every_step_useful, runs, agreed, disagreements
+    )
+
+
+@dataclass(frozen=True)
+class JudgeReport:
+    """How often the judge agreed with a person, plan by plan, dated."""
+
+    day: date
+    """The day of the check."""
+    model: str
+    """The chat model that judged."""
+    agreements: list[JudgeAgreement]
+
+    def to_markdown(self) -> str:
+        """Return the report in Markdown.
+
+        It has a row per plan, the total agreement, and what explains each
+        disagreement.
+        """
+        rows = "".join(
+            f"| {one.name} | "
+            f"{'every step useful' if one.every_step_useful else 'a useless step'} | "
+            f"{one.agreed}/{one.runs} |\n"
+            for one in self.agreements
+        )
+        agreed = sum(one.agreed for one in self.agreements)
+        runs = sum(one.runs for one in self.agreements)
+        disagreements = "".join(
+            f"- {one.name}, {disagreement}\n"
+            for one in self.agreements
+            for disagreement in one.disagreements
+        )
+        if disagreements:
+            disagreements = f"\nDisagreements:\n\n{disagreements}"
+        return (
+            f"# Judge check\n\n{self.day.isoformat()} · {self.model}\n\n"
+            "| Plan | Person | Agreed |\n|---|---|---|\n"
+            f"{rows}\n"
+            f"Agreement: {agreed}/{runs}.\n"
+            f"{disagreements}"
+        )

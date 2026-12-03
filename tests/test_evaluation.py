@@ -15,6 +15,7 @@ from agent_ia_langgraph.evaluation import (
     Graded,
     JudgeAgreement,
     JudgeCase,
+    JudgeReport,
     Report,
     Run,
     StepVerdict,
@@ -764,5 +765,51 @@ def test_the_judge_is_checked_against_the_verdict_of_a_person(
     # the person on half of the plans. Each disagreement says what the judge
     # saw, or what it missed.
     assert agreement == JudgeAgreement(
-        name="final-answer-step", runs=3, agreed=2, disagreements=[disagreement]
+        name="final-answer-step",
+        every_step_useful=every_step_useful,
+        runs=3,
+        agreed=2,
+        disagreements=[disagreement],
     )
+
+
+def test_the_judge_check_is_written_in_markdown() -> None:
+    report = JudgeReport(
+        day=date(2026, 12, 3),
+        model="gemini-3.5-flash-lite",
+        agreements=[
+            JudgeAgreement(
+                name="final-answer-step", every_step_useful=False, runs=3, agreed=3
+            ),
+            JudgeAgreement(
+                name="requested-note",
+                every_step_useful=True,
+                runs=3,
+                agreed=2,
+                disagreements=["run 2: useless: 1. Écrire la note. (It writes.)"],
+            ),
+        ],
+    )
+
+    # The total is the figure to decide whether the judge can be trusted.
+    assert (
+        report.to_markdown()
+        == """# Judge check
+
+2026-12-03 · gemini-3.5-flash-lite
+
+| Plan | Person | Agreed |
+|---|---|---|
+| final-answer-step | a useless step | 3/3 |
+| requested-note | every step useful | 2/3 |
+
+Agreement: 5/6.
+
+Disagreements:
+
+- requested-note, run 2: useless: 1. Écrire la note. (It writes.)
+"""
+    )
+    # Without any disagreement, the report stops at the total.
+    agreeing = JudgeReport(report.day, report.model, report.agreements[:1])
+    assert agreeing.to_markdown().endswith("Agreement: 3/3.\n")
