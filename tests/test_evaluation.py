@@ -267,3 +267,36 @@ def test_each_expected_call_must_be_in_the_trajectory() -> None:
         Check(name="calls get_current_time(timezone='Africa/Douala')", passed=False),
         Check(name="calls write_note(title='Midnight')", passed=True),
     ]
+
+
+@pytest.mark.parametrize(
+    ("plan", "passed"),
+    [
+        (["Get the time in Tokyo"], True),
+        (["Get the time in Tokyo", "Write the final answer"], False),
+    ],
+    ids=["short-enough", "one-step-too-many"],
+)
+def test_a_plan_must_not_have_more_steps_than_needed(
+    plan: list[str], passed: bool
+) -> None:
+    case = Case(
+        name="plan-tokyo",
+        kind="plan",
+        request="What time is it in Tokyo?",
+        max_steps=1,
+    )
+    run = Run(
+        answer="It is 23:10.",
+        tool_calls=[],
+        model_calls=4,
+        input_tokens=1000,
+        output_tokens=100,
+        plan=plan,
+    )
+
+    checks = grade(case, run)
+
+    # The plan as proposed is graded: a step the replanner drops still cost
+    # a call, and shows a planner that pads its plans.
+    assert checks == [Check(name="plan has at most 1 step(s)", passed=passed)]

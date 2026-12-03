@@ -73,6 +73,8 @@ class Case(BaseModel):
     """Texts the answer must contain, exactly, such as "23:10"."""
     expected_calls: list[ExpectedCall] = []
     """Tool calls the agent should make, in any order."""
+    max_steps: int | None = None
+    """The most steps the plan may have, for a plan case. None: no limit."""
 
 
 class _CasesFile(BaseModel):
@@ -249,4 +251,12 @@ def grade(case: Case, run: Run) -> list[Check]:
         Check(name=call.label(), passed=call.found_in(run.tool_calls))
         for call in case.expected_calls
     ]
-    return answer + calls
+    checks = answer + calls
+    if case.max_steps is not None:
+        checks.append(
+            Check(
+                name=f"plan has at most {case.max_steps} step(s)",
+                passed=len(run.plan) <= case.max_steps,
+            )
+        )
+    return checks
