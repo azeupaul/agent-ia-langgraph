@@ -355,18 +355,28 @@ def test_the_summary_gives_each_check_its_pass_rate() -> None:
     judge = "judge: every step of the plan is useful"
     graded = [
         Graded(answered("23:10"), [Check(answer, True), Check(judge, True)]),
-        Graded(answered("11:10 PM"), [Check(answer, False), Check(judge, True)]),
-        Graded(answered("23:10"), [Check(answer, True), Check(judge, False)]),
+        Graded(
+            answered("11:10 PM"),
+            [Check(answer, False, "answer: '11:10 PM'"), Check(judge, True)],
+        ),
+        Graded(
+            answered("23:10"),
+            [Check(answer, True), Check(judge, False, "useless: 2. Write it")],
+        ),
     ]
 
     summary = summarize("plan-tokyo", graded)
 
     # The model does not answer twice the same: a rate, not a verdict. The
-    # checks come from the code and from the judge alike.
+    # checks come from the code and from the judge alike, and each failure
+    # keeps its detail, with the run it happened on.
     assert summary == CaseSummary(
         name="plan-tokyo",
         runs=3,
-        checks=[CheckRate(name=answer, passed=2), CheckRate(name=judge, passed=2)],
+        checks=[
+            CheckRate(name=answer, passed=2, failures=["run 2: answer: '11:10 PM'"]),
+            CheckRate(name=judge, passed=2, failures=["run 3: useless: 2. Write it"]),
+        ],
         mean_model_calls=2,
         mean_input_tokens=1000,
         mean_output_tokens=50,

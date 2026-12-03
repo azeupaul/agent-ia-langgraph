@@ -293,6 +293,8 @@ class CheckRate:
     name: str
     passed: int
     """The number of runs on which the check held."""
+    failures: list[str] = field(default_factory=list)
+    """What explains each failure, with the run it happened on."""
 
 
 @dataclass(frozen=True)
@@ -351,7 +353,15 @@ def summarize(name: str, graded: list[Graded]) -> CaseSummary:
         name=name,
         runs=len(graded),
         checks=[
-            CheckRate(name=column[0].name, passed=sum(c.passed for c in column))
+            CheckRate(
+                name=column[0].name,
+                passed=sum(c.passed for c in column),
+                failures=[
+                    f"run {number}: {check.detail}"
+                    for number, check in enumerate(column, 1)
+                    if not check.passed
+                ],
+            )
             for column in columns
         ],
         mean_model_calls=fmean(run.model_calls for run in runs),
