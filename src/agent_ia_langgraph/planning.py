@@ -64,14 +64,14 @@ class Replan(BaseModel):
 
     answer: str | None = Field(
         default=None,
-        description="The final answer to the goal, for the user, if the steps "
-        "done so far are enough. Null if steps are left.",
+        description="The final answer to the goal, for the user, once no step "
+        "is left to do. Null while steps are left.",
     )
     steps: list[Step] = Field(
         default_factory=list,
         max_length=MAX_STEPS,
-        description="The steps still to do, revised from what the steps done "
-        "so far found. Empty when the answer is given.",
+        description="The steps still to do: the planned ones, unless what the "
+        "steps done found makes them wrong. Empty when the answer is given.",
     )
 
     @model_validator(mode="after")
@@ -93,11 +93,14 @@ PLAN_INSTRUCTION = (
 
 
 REPLAN_INSTRUCTION = (
-    "You check the progress of a plan after each step. Given the goal and "
-    "what the steps done found, either give the final answer to the user, "
-    "if they are enough, or give the steps still to do. Change the steps "
-    "left if what was found makes them wrong or useless. Never repeat a "
-    "step already done."
+    "You check the progress of a plan after each step. You have no tools: "
+    "you cannot get, compute or write anything yourself. Give the final "
+    "answer to the user only when no step is left to do, or when what the "
+    "steps done found makes every step left wrong. Otherwise, give the steps "
+    "still to do. A step that does an action the user asked for, such as "
+    "writing a note, or that computes with a tool, must still run: never "
+    "skip it because you can guess its result. Change the steps left only "
+    "if what was found makes them wrong. Never repeat a step already done."
 )
 """The system prompt of the request that revises a plan after a step."""
 
