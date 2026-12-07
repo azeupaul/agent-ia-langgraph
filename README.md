@@ -8,6 +8,8 @@ The goal is not only to use LangGraph, but to see, for each mechanism, what the 
 
 Step 7 is done, and with it the port of the framework-free project: a terminal chat with Gemini that remembers the conversation and uses three tools, `get_current_time`, `calculate` and `write_note`. The graph loops between the model and the tools, and pauses before `write_note` until the user approves or declines the call. The reply is printed as it is generated, and `/trace` shows the model calls, their tokens and the tool calls. Past a token threshold, the old turns are replaced by a summary, sent in the system prompt. `/tasks` asks the model for the tasks of the conversation, as a validated Pydantic object. `/plan` splits a request into steps, has the plan approved, runs each step with the agent, and revises the steps left after each one.
 
+The first step beyond the framework-free project is done too: `uv run agent-eval` runs a set of cases with Gemini, several times each, grades what the agent did with code and with a model as a judge, and writes a dated report. It has already found, measured and fixed a fault of the replanner.
+
 ## Without a framework → LangGraph
 
 One row per mechanism, completed at each step.
@@ -59,6 +61,9 @@ One row per mechanism, completed at each step.
 | Approving a tool in a step | The `confirm` callback, as in any turn | The `interrupt` of the agent's graph goes up to the plan's graph, which pauses. On resume, LangGraph runs `execute_step` **again from its start**, and the agent's graph goes on where it stopped: what must happen once, such as announcing the step, lives in a node of its own, `start_step` |
 | Tracing a plan | `/trace`, as for any turn | `subgraphs=True` streams the updates of the agent's graph inside a step, with a namespace (`ns`) telling where they come from. The plan and the replans call the model through `extract`, with no update to trace: their calls are counted from the `messages` stream, where each reply ends with a piece marked `chunk_position="last"` |
 | Saving a plan | Nothing to save: a plan lives in a local variable | The `Plan`, its steps and their results are saved by the checkpointer. LangGraph warns that a future version will refuse to read back types it does not know. In that strict mode, it allows the types that appear in the state's schema, so `plan: Plan` must stay typed: the tests run in strict mode (`LANGGRAPH_STRICT_MSGPACK=true`, set in `tests/conftest.py`) |
+| Evaluating the answers | None: 167 tests checked the mechanics of the agent, not what the model does with it | `agent-eval`, written by hand: cases in TOML, each run several times with Gemini, graded by code and by a model as a judge, in a dated Markdown report. Nothing goes to an external service |
+| Comparing tool calls | — | Our own check, in a dozen lines: each expected call must be in the trajectory, with at least its expected arguments, in any order. LangChain's `agentevals` offers it, with more modes, but brought 11 packages, OpenAI's SDK among them, and was at version 0.0.9 |
+| A model as a judge | — | `extract` with a `Verdict` schema, on an agent of its own that sees the tools but cannot call them. Before trusting it, `agent-eval --judge` checks it against plans labelled by a person |
 
 The framework does not replace the call to Gemini: it wraps it. `langgraph` builds on `langchain-core`, which provides the shared building blocks (messages, tools, chat models), while ready-made components such as `ToolNode` live in a separate package, `langgraph-prebuilt`.
 
@@ -100,6 +105,8 @@ Without tools, the agent builds a simpler graph, `START → call_model → END`,
 | `tasks.py` | `Task` and `TaskList`, the schema of `/tasks`, ported as is from the framework-free project |
 | `planning.py` | `Plan`, `Step` and `Replan`, the schemas of `/plan`, and `PlanRunner`, the graph that plans, runs and revises |
 | `cli.py` | `ChatCli`, the terminal chat loop, and `main`, which assembles the model, the tools, the agent and the chat |
+| `evaluation.py` | The cases, a run with the real agent, the grading by code and by the judge, the summary and the report, and the check of the judge |
+| `eval_cli.py` | `agent-eval`, the command line of the evaluation |
 
 ### Tools
 
@@ -259,6 +266,43 @@ The framework-free project measured 11 calls and 13,538 tokens in with a plan, 4
 
 The conclusion of the framework-free project stands: without a plan, the model asked for both times in a single call, then for both calculations in a single call. Today's models already plan in their tool loop. An explicit plan pays off when it brings something the loop does not: a review before the agent acts, a long task where the model could lose its way, or a revision when a step finds something unexpected. Here, the 4 replans revised nothing: it is the price of being able to.
 
+### Evaluation
+
+The tests check the mechanics of the agent with a fake model; they cannot say whether Gemini picks the right tool, or whether a plan is padded. `agent-eval` runs a set of cases with the real model, several times each, since a model does not answer twice the same:
+
+```
+eval/cases.toml ──► for each case, N runs ──► run_case: the real agent, a fixed clock,
+                                               every plan and tool call approved
+                                         ──► grade: checks by code
+                                         ──► judge_plan: a model judges the plan
+                    ──► summarize: a pass rate per check, the failures, the errors, the mean cost
+──► eval/results.md, dated, with the model
+```
+
+| Check | How |
+|---|---|
+| `answer contains '23:10' or '23h10'` | Code: an expected text, or one of its forms, is in the answer |
+| `calls get_current_time(timezone='Asia/Tokyo')` | Code: the call is in the trajectory, with at least these arguments, in any order. An extra call is not a fault |
+| `plan has at most 1 step(s)` | Code: the plan as proposed, before any revision, has no more steps than needed |
+| `judge: every step of the plan is useful` | A model, on an agent of its own that sees the tools but cannot call them, says for each step whether the request needs it, and why |
+
+- **A fixed clock**: `get_current_time` reads a clock the caller gives (`build_tools(notes_dir, now)`). The evaluation fixes it on 2 December 2026 at 14:10 UTC, so "23:10 in Tokyo" and "50 minutes before midnight" are known in advance.
+- **Readable failures**: a failed check shows what explains it, with the run it happened on: the answer given, the calls made, the steps of the plan, or the reasons of the judge.
+- **Errors apart**: a run that raises, such as an API outage, is not a fault of the agent. It is listed under `Errors:`, and the rates count the runs that ended.
+- **A checked judge**: `agent-eval --judge` has the judge judge 8 plans written by hand, half with a useless step, and compares with the verdict of a person. A first prompt made it reject every step that wrote a note or used the calculator, mistaking them for "writing the final answer"; once fixed, and given the tools, it agreed 24 times out of 24 (3 judgements per plan, December 2026).
+
+The first evaluation found a fault the trials had only glimpsed: **the replanner ended plans too early**. Its prompt said to give the answer "if the steps done are enough": it skipped the calculation and computed by heart, or skipped the note the user asked for, while still giving the right figures. The fix, a prompt and a field description that keep the steps left, was measured on the same cases (`gemini-3.5-flash-lite`, 5 runs each):
+
+| Check | Baseline (4 Dec.) | Replanner fixed (7 Dec.) | Answer fixed (7 Dec.) |
+|---|---|---|---|
+| `calls calculate()` in `plan-midnight-tokyo` | 2/5 | 5/5 | |
+| `calls write_note()` in `plan-midnight-two-cities` | 2/4 | 5/5 | 4/4 |
+| The figures in that answer | 4/4 | 4/5 | 4/4 |
+| Mean cost of `plan-midnight-tokyo` | 5.2 calls, 2,207 tokens in | 7.0 calls, 3,172 tokens in | |
+| Mean cost of `plan-midnight-two-cities` | 10.2 calls, 5,771 tokens in | 11.8 calls, 6,918 tokens in | 13.0 calls, 7,771 tokens in |
+
+The fix had a side effect: once the note ran, the replanner sometimes answered "the results were saved in a note", without them. A second sentence fixed it. The steps that now run cost 20 to 45 % more input tokens: the price of a calculator and a note that are no longer skipped. The criteria were set before each change, and each report is committed in `eval/`: `results.md` for the baseline, `after.md` and `after-two-cities.md` for the first fix, `after-answer.md` for the second. A run short of 5 is an API error.
+
 ### Commands
 
 | Command | Action |
@@ -294,6 +338,14 @@ uv run agent-ia-langgraph
 
 `langchain-google-genai` reads `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) itself, so the `.env` file of the framework-free project works as is. Without a key, the chat refuses to start. An invalid key only fails at the first request.
 
+To run the evaluation, which calls Gemini and costs requests:
+
+```bash
+LANGGRAPH_STRICT_MSGPACK=true uv run agent-eval --runs 5                 # every case: eval/results.md
+LANGGRAPH_STRICT_MSGPACK=true uv run agent-eval --only plan-note --runs 5 # some cases only
+LANGGRAPH_STRICT_MSGPACK=true uv run agent-eval --judge --runs 3         # check the judge: eval/judge_check.md
+```
+
 ## Development
 
 ```bash
@@ -321,7 +373,7 @@ Each step maps a mechanism written by hand in the framework-free project to its 
 - [x] 6. Structured output with Pydantic
 - [x] 7. Planning with replanning (plan-and-execute)
 - [ ] Beyond the framework-free project
-  - [ ] Evaluation: a question set, LLM as a judge, before/after comparisons
+  - [x] Evaluation: a question set, LLM as a judge, before/after comparisons
   - [ ] RAG: long-term memory over the notes written by `write_note`
   - [ ] Multi-agents: a supervisor delegating to specialized agents
   - [ ] MCP: plugging in standardized external tools
@@ -345,8 +397,11 @@ Some known limitations of the framework-free project were left on purpose, to be
 - The framework-free project saw the model ask again for a declined call. With Gemini 3 and the same refusal message, a first trial did not show it, but a model is not deterministic: it is not proven gone.
 - The notes folder is relative to the folder the chat is started from.
 - A plan lives in memory, like the conversation. `Ctrl+C` during a plan drops it: the next `/plan` starts a new one, and the steps already done are not resumed.
-- The replanner may answer as soon as it judges the results enough, and skip the steps left: in a run, it computed the time left before midnight itself instead of running the planned `calculate` step. The result was right, but the tool was there to avoid computing by heart.
-- The planner sometimes adds a last step such as "Write the final answer", which the replanner does anyway. In two runs, the first replan dropped it.
+- The replanner used to answer as soon as it judged the results enough, skipping the steps left: the evaluation measured it, and its prompt was fixed (see [Evaluation](#evaluation)). A model is not deterministic: the fix lowers the rate, measured on 5 runs, it does not prove the fault gone.
+- The planner sometimes adds a last step such as "Write the final answer", which the replanner does anyway: once in 5 runs of `plan-time-tokyo`, on 7 December. The replanner dropped it, and the judge caught it.
+- An evaluation measures one model, `gemini-3.5-flash-lite`, on 10 cases and 5 runs: rates of a few runs, not statistics. The free tier of the Gemini API allows 500 requests a day, and a whole evaluation takes about 220: `--only` runs a few cases. The API sometimes answers `503 UNAVAILABLE`: such runs are reported as errors, apart from the rates.
+- The judge agreed with a person on 24 of 24 judgements, but on 8 plans written by hand, clear-cut, and judged by the same model as the agent's.
+- The checks of the answers compare exact texts: an expected text must list its forms, such as "23:10" and "23h10". No check can say that a tool must *not* be called.
 - Without `LANGGRAPH_STRICT_MSGPACK=true`, the chat prints LangGraph's warnings about the plan's types it reads back from the checkpoint. The variable must be set before LangGraph is imported, so the `.env` file is read too late for it.
 
 ## License
