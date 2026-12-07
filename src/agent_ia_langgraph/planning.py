@@ -65,7 +65,9 @@ class Replan(BaseModel):
     answer: str | None = Field(
         default=None,
         description="The final answer to the goal, for the user, once no step "
-        "is left to do. Null while steps are left.",
+        "is left to do. It answers each question of the request with the "
+        "results found, even if a note keeps them too. Null while steps are "
+        "left.",
     )
     steps: list[Step] = Field(
         default_factory=list,
@@ -100,7 +102,10 @@ REPLAN_INSTRUCTION = (
     "still to do. A step that does an action the user asked for, such as "
     "writing a note, or that computes with a tool, must still run: never "
     "skip it because you can guess its result. Change the steps left only "
-    "if what was found makes them wrong. Never repeat a step already done."
+    "if what was found makes them wrong. Never repeat a step already done. "
+    "The final answer answers each question of the request with the results "
+    "found, such as times and numbers, even if a note keeps them too: saying "
+    "that a note was written is not enough."
 )
 """The system prompt of the request that revises a plan after a step."""
 
